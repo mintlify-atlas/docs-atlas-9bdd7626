@@ -1,0 +1,297 @@
+---
+title: "Admin API — roles and permissions"
+description: "Manage roles and permissions within a tenant. Assign roles to users and M2M clients. Assign permissions to roles for fine-grained RBAC."
+---
+
+ovlt supports role-based access control (RBAC) at the tenant level. Roles are assigned to users or M2M clients and are embedded in their access tokens. Permissions are assigned to roles, giving you a two-level hierarchy: roles group permissions, and users or clients hold roles. All endpoints require `X-OVLT-Admin-Key` and `X-Tenant-Slug`.
+
+<Info>
+  Roles assigned to M2M clients appear as a `roles` array in the client's access token JWT payload. Downstream services can inspect this claim to make authorization decisions without contacting ovlt.
+</Info>
+
+---
+
+## Roles
+
+### GET /roles
+
+Lists all roles defined in the tenant.
+
+```bash
+curl http://localhost:3000/roles \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+### Response
+
+```json
+[
+  {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "name": "admin"
+  },
+  {
+    "id": "661f9511-f30c-52e5-b827-557766551111",
+    "name": "data-reader"
+  }
+]
+```
+
+---
+
+### POST /roles
+
+Creates a new role in the tenant.
+
+<ParamField body="name" type="string" required>
+  Name for the role (e.g. `"admin"`, `"data-reader"`).
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/roles \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "data-reader"}'
+```
+
+### Response
+
+```json
+{
+  "id": "661f9511-f30c-52e5-b827-557766551111",
+  "name": "data-reader"
+}
+```
+
+---
+
+### PUT /roles/:id
+
+Updates the name of a role.
+
+<ParamField body="name" type="string" required>
+  New name for the role.
+</ParamField>
+
+```bash
+curl -X PUT http://localhost:3000/roles/661f9511-f30c-52e5-b827-557766551111 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "reader"}'
+```
+
+---
+
+### DELETE /roles/:id
+
+Deletes a role from the tenant. Assignments of this role to users or clients are also removed.
+
+```bash
+curl -X DELETE http://localhost:3000/roles/661f9511-f30c-52e5-b827-557766551111 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+## User role assignments
+
+### GET /users/:id/roles
+
+Lists the roles assigned to a specific user.
+
+```bash
+curl http://localhost:3000/users/550e8400-e29b-41d4-a716-446655440000/roles \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+### POST /users/:id/roles
+
+Assigns a role to a user.
+
+<ParamField body="role_id" type="string" required>
+  UUID of the role to assign.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/users/550e8400-e29b-41d4-a716-446655440000/roles \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{"role_id": "661f9511-f30c-52e5-b827-557766551111"}'
+```
+
+---
+
+### DELETE /users/:user_id/roles/:role_id
+
+Revokes a role from a user.
+
+```bash
+curl -X DELETE \
+  http://localhost:3000/users/550e8400-e29b-41d4-a716-446655440000/roles/661f9511-f30c-52e5-b827-557766551111 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+## Client role assignments (M2M)
+
+Roles assigned to M2M clients are embedded in the `roles` claim of each access token issued via the `client_credentials` grant.
+
+### GET /clients/:id/roles
+
+Lists roles assigned to a client.
+
+```bash
+curl http://localhost:3000/clients/550e8400-e29b-41d4-a716-446655440000/roles \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+### POST /clients/:id/roles
+
+Assigns a role to a client.
+
+<ParamField body="role_id" type="string" required>
+  UUID of the role to assign.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/clients/550e8400-e29b-41d4-a716-446655440000/roles \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{"role_id": "661f9511-f30c-52e5-b827-557766551111"}'
+```
+
+---
+
+### DELETE /clients/:client_id/roles/:role_id
+
+Revokes a role from a client. Future tokens issued to this client will not include the role.
+
+```bash
+curl -X DELETE \
+  http://localhost:3000/clients/550e8400-e29b-41d4-a716-446655440000/roles/661f9511-f30c-52e5-b827-557766551111 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+## Permissions
+
+Permissions provide a finer grain of control below roles. A permission represents a specific action (e.g. `"reports:read"`). Permissions are assigned to roles, and roles are assigned to users or clients.
+
+### GET /permissions
+
+Lists all permissions in the tenant.
+
+```bash
+curl http://localhost:3000/permissions \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+### POST /permissions
+
+Creates a new permission.
+
+<ParamField body="name" type="string" required>
+  Name for the permission (e.g. `"reports:read"`).
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/permissions \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "reports:read"}'
+```
+
+---
+
+### PUT /permissions/:id
+
+Updates the name of a permission.
+
+<ParamField body="name" type="string" required>
+  New name for the permission.
+</ParamField>
+
+```bash
+curl -X PUT http://localhost:3000/permissions/772g0622-g41d-63f6-c938-668877662222 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{"name": "reports:write"}'
+```
+
+---
+
+### DELETE /permissions/:id
+
+Deletes a permission. Assignments of this permission to roles are also removed.
+
+```bash
+curl -X DELETE http://localhost:3000/permissions/772g0622-g41d-63f6-c938-668877662222 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+## Role permission assignments
+
+### GET /roles/:id/permissions
+
+Lists the permissions assigned to a specific role.
+
+```bash
+curl http://localhost:3000/roles/661f9511-f30c-52e5-b827-557766551111/permissions \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+### POST /roles/:id/permissions
+
+Assigns a permission to a role.
+
+<ParamField body="permission_id" type="string" required>
+  UUID of the permission to assign.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/roles/661f9511-f30c-52e5-b827-557766551111/permissions \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{"permission_id": "772g0622-g41d-63f6-c938-668877662222"}'
+```
+
+---
+
+### DELETE /roles/:role_id/permissions/:perm_id
+
+Revokes a permission from a role.
+
+```bash
+curl -X DELETE \
+  http://localhost:3000/roles/661f9511-f30c-52e5-b827-557766551111/permissions/772g0622-g41d-63f6-c938-668877662222 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```

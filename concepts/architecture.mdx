@@ -1,0 +1,97 @@
+---
+title: "How ovlt is structured"
+description: "ovlt's request pipeline, component layout, middleware stack, background tasks, and the relationship between ovlt-core and the Admin TUI binary."
+---
+
+ovlt is organized as two binaries around a shared core: `ovlt-core` is the HTTP server that implements the Auth API, Admin API, and OIDC/OAuth 2.0 endpoints; `ovlt` is a separate terminal UI binary that connects to `ovlt-core` over HTTP to manage tenants, users, clients, and roles. All persistence goes through SeaORM to a PostgreSQL database with Row-Level Security enforced at the database layer.
+
+## Component overview
+
+```text
+┌─────────────────────────────────────────────────────┐
+│                    ovlt-core (Axum)                  │
+│                                                     │
+│  ┌──────────┐  ┌──────────┐  ┌────────────────┐    │
+│  │ Auth API │  │ Admin API│  │ OIDC/OAuth 2.0 │    │
+│  └────┬─────┘  └────┬─────┘  └───────┬────────┘    │
+│       │              │                │             │
+│  ┌────▼──────────────▼────────────────▼──────────┐  │
+│  │              SeaORM + PostgreSQL               │  │
+│  │         (Row-Level Security per tenant)        │  │
+│  └────────────────────────────────────────────────┘  │
+└─────────────────────────────────────────────────────┘
+
+┌─────────────────┐
+│   ovlt (TUI)    │  connects via HTTP API
+└─────────────────┘
+```
+
+The three API surfaces share the same database connection pool and configuration but are independently routable:
+
+- **Auth API** — user login, registration, MFA, session management, and account operations.
+- **Admin API** — tenant, user, client, role, and permission management behind the `X-OVLT-Admin-Key` header.
+- **OIDC/OAuth 2.0** — the `/oauth/authorize`, `/oauth/token`, `/oauth/introspect`, and `/.well-known/openid-configuration` endpoints consumed by client applications.
+
+## Middleware stack
+
+Every inbound HTTP request passes through five middleware layers in order before reaching a handler. The layers are composed at startup and cannot be bypassed at the route level.
+
+<Steps>
+  <Step title="security_headers_middleware">
+    Sets security response headers on every reply: `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `X-XSS-Protection: 1; mode=block`, `Referrer-Policy: strict-origin-when-cross-origin`, `Content-Security-Policy: default-src 'self'`, and `Permissions-Policy`. In production, `Strict-Transport-Security: max-age=31536000; includeSubDomains` (HSTS) is added as well.
+  </Step>
+  <Step title="CORS layer">
+    Validates the `Origin` header against `CORS_ALLOWED_ORIGINS`. In development, `*` is accepted. In production, a wildcard origin causes startup failure — you must specify an explicit comma-separated list.
+  </Step>
+  <Step title="tenant_middleware">
+    Reads `X-OVLT-Tenant-ID` (UUID) or `X-OVLT-Tenant-Slug` from the request headers, looks up the tenant record, and decrypts the per-tenant encryption key using the `TENANT_WRAP_KEY` + `MASTER_ENCRYPTION_KEY` envelope. The resulting `TenantContext` (tenant UUID and decrypted key) is attached to the request extension map and used by all downstream layers.
+  </Step>
+  <Step title="rate_limit_middleware">
+    Applies a per-IP sliding-window rate limit of 20 requests per 60 seconds on all auth and OAuth endpoints. The limit is evaluated before handler logic executes, so a blocked IP cannot probe across tenants.
+  </Step>
+  <Step title="auth_middleware">
+    Extracts the `Bearer` token from the `Authorization` header, validates the HS256 JWT signature against `JWT_SECRET`, checks the JTI blocklist for revocation, and verifies that the token's `tid` claim matches the `TenantContext` set by the tenant middleware. The extracted `AuthUser` (user ID, tenant ID, email, JTI) is inserted into the request extension map for use by the handler.
+  </Step>
+</Steps>
+
+<Note>
+  The auth middleware is applied selectively — public endpoints such as `/oauth/token` and `/.well-known/openid-configuration` do not require a bearer token and run without the auth layer.
+</Note>
+
+## Background tasks
+
+A Tokio task runs every 6 hours and removes stale records that accumulate during normal operation:
+
+- Expired refresh tokens
+- Expired JTI replay-protection entries
+- Stale login attempt records (used for account lockout)
+- Expired sessions
+
+This cleanup keeps table sizes bounded without requiring a separate scheduler process or cron job.
+
+## Key crates
+
+| Crate | Purpose |
+|---|---|
+| `axum` | HTTP framework and middleware composition |
+| `sea-orm` | ORM with type-safe queries and automatic migrations |
+| `jsonwebtoken` | JWT encode and decode |
+| `argon2` | Argon2id password hashing |
+| `aes-gcm` | AES-256-GCM field encryption |
+| `totp-rs` | TOTP generation and verification for MFA |
+| `ratatui` | Terminal UI for the `ovlt` admin binary |
+| `sysinfo` | Memory and CPU stats logged at startup |
+
+## Explore further
+
+<CardGroup cols={3}>
+  <Card title="Multi-tenancy" icon="building" href="/concepts/multi-tenancy">
+    How PostgreSQL Row-Level Security isolates tenant data at the database layer.
+  </Card>
+  <Card title="Encryption" icon="key" href="/concepts/encryption">
+    The double-envelope AES-256-GCM model that keeps the server zero-knowledge.
+  </Card>
+  <Card title="Tokens" icon="ticket" href="/concepts/tokens">
+    Access tokens, refresh tokens, and OIDC id_tokens — issuance, rotation, and revocation.
+  </Card>
+</CardGroup>

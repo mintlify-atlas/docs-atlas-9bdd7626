@@ -1,0 +1,125 @@
+---
+title: "Admin API — tenant management"
+description: "POST /tenants creates a tenant, GET /tenants lists all tenants, GET /tenants/slugs returns slug strings. All require the X-OVLT-Admin-Key header."
+---
+
+Tenants are the top-level isolation boundary in ovlt. Every user, client, role, and session belongs to exactly one tenant. A **master** tenant is created automatically when the server starts for the first time. All tenant management endpoints require the `X-OVLT-Admin-Key` header and do **not** require `X-Tenant-Slug` — they operate at the server level.
+
+<Info>
+  The master tenant is provisioned automatically on first startup. You do not need to create it manually.
+</Info>
+
+---
+
+## POST /tenants
+
+Creates a new tenant. Tenant slugs must be unique across the server and are used in the `X-Tenant-Slug` header for all tenant-scoped requests.
+
+### Request headers
+
+<ParamField header="X-OVLT-Admin-Key" type="string" required>
+  Server admin key set via the `OVLT_ADMIN_KEY` environment variable.
+</ParamField>
+
+### Request body
+
+<ParamField body="name" type="string" required>
+  Human-readable display name for the tenant (e.g. `"Acme Corp"`).
+</ParamField>
+
+<ParamField body="slug" type="string" required>
+  URL-safe identifier used in the `X-Tenant-Slug` header (e.g. `"acme"`). Must be unique.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/tenants \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Acme Corp",
+    "slug": "acme"
+  }'
+```
+
+### Response
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "name": "Acme Corp",
+  "slug": "acme"
+}
+```
+
+<ResponseField name="id" type="string" required>
+  UUID assigned to the new tenant.
+</ResponseField>
+
+<ResponseField name="name" type="string" required>
+  Display name of the tenant.
+</ResponseField>
+
+<ResponseField name="slug" type="string" required>
+  Slug used in the `X-Tenant-Slug` header for all tenant-scoped requests.
+</ResponseField>
+
+---
+
+## GET /tenants
+
+Returns the full list of tenants registered on the server.
+
+### Request headers
+
+<ParamField header="X-OVLT-Admin-Key" type="string" required>
+  Server admin key.
+</ParamField>
+
+```bash
+curl http://localhost:3000/tenants \
+  -H "X-OVLT-Admin-Key: your-admin-key"
+```
+
+### Response
+
+```json
+[
+  {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "name": "master",
+    "slug": "master"
+  },
+  {
+    "id": "661f9511-f30c-52e5-b827-557766551111",
+    "name": "Acme Corp",
+    "slug": "acme"
+  }
+]
+```
+
+---
+
+## GET /tenants/slugs
+
+Returns only the slug strings for all tenants. Useful when you need to enumerate tenants without fetching full records.
+
+### Request headers
+
+<ParamField header="X-OVLT-Admin-Key" type="string" required>
+  Server admin key.
+</ParamField>
+
+```bash
+curl http://localhost:3000/tenants/slugs \
+  -H "X-OVLT-Admin-Key: your-admin-key"
+```
+
+### Response
+
+```json
+["master", "acme"]
+```
+
+<Tip>
+  Use `GET /tenants/slugs` as a lightweight check to confirm a tenant exists before making tenant-scoped requests.
+</Tip>

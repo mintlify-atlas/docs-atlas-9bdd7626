@@ -1,0 +1,304 @@
+---
+title: "OAuth 2.0 and OIDC authorization endpoints"
+description: "GET /oauth/authorize, POST /oauth/token with authorization_code and client_credentials grants, POST /oauth/introspect, and POST /oauth/revoke."
+---
+
+OVLT implements a standards-compliant OAuth 2.0 authorization server with OpenID Connect support. These endpoints power browser-based authorization code flows with PKCE, server-to-server machine-to-machine (M2M) authentication via client credentials, and token introspection for resource servers. Unlike the auth API, token endpoint requests use `application/x-www-form-urlencoded` encoding, not JSON.
+
+<Note>
+  The token endpoint (`POST /oauth/token`) and related endpoints use `Content-Type: application/x-www-form-urlencoded`. Do not send JSON bodies to these endpoints.
+</Note>
+
+---
+
+## GET /oauth/authorize
+
+Start an authorization code flow. The user's browser is directed here, where ovlt presents a login prompt (if the user is not already authenticated) and an optional consent screen. On success, ovlt redirects to `redirect_uri` with a short-lived authorization `code`.
+
+PKCE (`code_challenge` + `code_challenge_method=S256`) is required for all public clients. Confidential clients (with a `client_secret`) should still use PKCE as a best practice.
+
+<ParamField query="response_type" type="string" required>
+  Must be `code` for the authorization code flow.
+</ParamField>
+
+<ParamField query="client_id" type="string" required>
+  The client's ID, issued when the client was registered.
+</ParamField>
+
+<ParamField query="redirect_uri" type="string" required>
+  The URI to redirect to after authorization. Must exactly match a URI registered for the client.
+</ParamField>
+
+<ParamField query="scope" type="string" required>
+  Space-separated list of scopes. Include `openid` to receive an `id_token`. Common values: `openid email profile`.
+</ParamField>
+
+<ParamField query="state" type="string" required>
+  Random, unguessable string. ovlt echoes it back in the redirect. Your client must validate this to prevent CSRF.
+</ParamField>
+
+<ParamField query="code_challenge" type="string" required>
+  Base64url-encoded SHA-256 hash of the `code_verifier` you generated client-side.
+</ParamField>
+
+<ParamField query="code_challenge_method" type="string" required default="S256">
+  Must be `S256`. Plain text challenges are not supported.
+</ParamField>
+
+```bash
+# Construct the authorization URL and open it in the user's browser
+GET http://localhost:3000/oauth/authorize\
+?response_type=code\
+&client_id=<client_id>\
+&redirect_uri=https%3A%2F%2Fapp.example.com%2Fcallback\
+&scope=openid%20email%20profile\
+&state=xyzABCrandom123\
+&code_challenge=E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM\
+&code_challenge_method=S256
+```
+
+On success, the browser is redirected to:
+
+```
+https://app.example.com/callback?code=<authorization_code>&state=xyzABCrandom123
+```
+
+<Warning>
+  Authorization codes are single-use and short-lived. Exchange the code for tokens immediately using `POST /oauth/token`.
+</Warning>
+
+---
+
+## POST /oauth/token
+
+Exchange credentials for tokens. The exact parameters depend on which `grant_type` you are using. All requests must use `Content-Type: application/x-www-form-urlencoded`.
+
+### Authorization code grant
+
+Exchange the authorization code from `/oauth/authorize` for an access token, refresh token, and (when `openid` scope was requested) an `id_token`.
+
+<ParamField body="grant_type" type="string" required>
+  Must be `authorization_code`.
+</ParamField>
+
+<ParamField body="code" type="string" required>
+  The authorization code received from the redirect.
+</ParamField>
+
+<ParamField body="redirect_uri" type="string" required>
+  Must exactly match the `redirect_uri` used in the authorization request.
+</ParamField>
+
+<ParamField body="client_id" type="string" required>
+  The client's ID.
+</ParamField>
+
+<ParamField body="code_verifier" type="string" required>
+  The original random string you hashed to produce `code_challenge`. ovlt verifies `SHA256(code_verifier) == code_challenge`.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/oauth/token \
+  -H "X-Tenant-Slug: master" \
+  -d "grant_type=authorization_code" \
+  -d "code=<authorization_code>" \
+  -d "redirect_uri=https://app.example.com/callback" \
+  -d "client_id=<client_id>" \
+  -d "code_verifier=<code_verifier>"
+```
+
+```json
+{
+  "access_token": "eyJ...",
+  "token_type": "Bearer",
+  "expires_in": 900,
+  "refresh_token": "...",
+  "id_token": "eyJ..."
+}
+```
+
+<ResponseField name="access_token" type="string" required>
+  Short-lived JWT (HS256, signed with JWT_SECRET). Default TTL: 15 minutes.
+</ResponseField>
+
+<ResponseField name="token_type" type="string" required>
+  Always `"Bearer"`.
+</ResponseField>
+
+<ResponseField name="expires_in" type="number" required>
+  Access token lifetime in seconds (default `900`).
+</ResponseField>
+
+<ResponseField name="refresh_token" type="string">
+  Long-lived opaque token for obtaining new access tokens.
+</ResponseField>
+
+<ResponseField name="id_token" type="string">
+  RS256-signed OIDC identity token. Only present when `openid` was included in the requested scope.
+</ResponseField>
+
+### Client credentials grant (M2M)
+
+Authenticate a service or backend application without a user. The client presents its own credentials and receives an access token with any roles assigned to the client.
+
+<ParamField body="grant_type" type="string" required>
+  Must be `client_credentials`.
+</ParamField>
+
+<ParamField body="client_id" type="string" required>
+  The M2M client's ID.
+</ParamField>
+
+<ParamField body="client_secret" type="string" required>
+  The M2M client's secret. Shown once at client creation time.
+</ParamField>
+
+<ParamField body="scope" type="string">
+  Optional space-separated scopes to request.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/oauth/token \
+  -H "X-Tenant-Slug: master" \
+  -d "grant_type=client_credentials" \
+  -d "client_id=<client_id>" \
+  -d "client_secret=<client_secret>"
+```
+
+```json
+{
+  "access_token": "eyJ...",
+  "token_type": "Bearer",
+  "expires_in": 900
+}
+```
+
+The access token is a signed JWT. When the client has roles assigned, they appear in the `roles` claim:
+
+```json
+{
+  "sub": "<client_id>",
+  "iss": "http://localhost:3000",
+  "aud": "ovlt",
+  "exp": 1714300000,
+  "iat": 1714299100,
+  "jti": "<uuid>",
+  "client_id": "<client_id>",
+  "tenant_id": "<uuid>",
+  "roles": ["admin", "data-reader"]
+}
+```
+
+<Note>
+  `roles` is omitted from the token payload if no roles have been assigned to the client.
+</Note>
+
+### Refresh token grant
+
+Obtain a new access token using a refresh token. The old refresh token is invalidated and a new one is issued (rotation).
+
+<ParamField body="grant_type" type="string" required>
+  Must be `refresh_token`.
+</ParamField>
+
+<ParamField body="refresh_token" type="string" required>
+  A valid, unexpired refresh token.
+</ParamField>
+
+<ParamField body="client_id" type="string" required>
+  The client ID that was used when the refresh token was issued.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/oauth/token \
+  -H "X-Tenant-Slug: master" \
+  -d "grant_type=refresh_token" \
+  -d "refresh_token=<refresh_token>" \
+  -d "client_id=<client_id>"
+```
+
+Returns the same shape as the authorization code response: `access_token`, `token_type`, `expires_in`, and a new `refresh_token`.
+
+---
+
+## POST /oauth/introspect
+
+Check whether a token is currently active and retrieve its claims. Use this in resource servers that need to validate tokens server-side. Requires the `X-OVLT-Admin-Key` header.
+
+<ParamField header="X-OVLT-Admin-Key" type="string" required>
+  Server admin key. The endpoint returns `404` if `OVLT_ADMIN_KEY` is not configured.
+</ParamField>
+
+<ParamField body="token" type="string" required>
+  The access token to introspect.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/oauth/introspect \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -d "token=<access_token>"
+```
+
+```json
+{
+  "active": true,
+  "sub": "<user_id_or_client_id>",
+  "tid": "<tenant_uuid>",
+  "email": "<user_email>",
+  "exp": 1714300000,
+  "iat": 1714299100,
+  "jti": "<uuid>"
+}
+```
+
+<ResponseField name="active" type="boolean" required>
+  `true` if the token is valid and has not expired or been revoked. `false` for any invalid token.
+</ResponseField>
+
+<ResponseField name="sub" type="string">
+  Subject — the user UUID or client ID the token was issued to.
+</ResponseField>
+
+<ResponseField name="tid" type="string">
+  Tenant UUID the token belongs to.
+</ResponseField>
+
+<ResponseField name="email" type="string">
+  User email address (present for user tokens, absent for client credential tokens).
+</ResponseField>
+
+<ResponseField name="exp" type="number">
+  Token expiry as a Unix timestamp.
+</ResponseField>
+
+<ResponseField name="jti" type="string">
+  JWT ID. ovlt tracks JTIs in the database and rejects replayed tokens.
+</ResponseField>
+
+When `active` is `false`, only the `active` field is returned:
+
+```json
+{ "active": false }
+```
+
+---
+
+## POST /oauth/revoke
+
+Revoke a token (RFC 7009). Use this to invalidate a refresh token when the user logs out or a client needs to terminate a session.
+
+<ParamField body="token" type="string" required>
+  The token to revoke. Typically a refresh token.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/oauth/revoke \
+  -H "X-Tenant-Slug: master" \
+  -d "token=<refresh_token>"
+```
+
+Always returns `200 OK`, even if the token was already expired or not found (per RFC 7009 specification).
+
+<Info>
+  To revoke a token from an authenticated user session using a Bearer token, use `POST /auth/revoke` instead.
+</Info>

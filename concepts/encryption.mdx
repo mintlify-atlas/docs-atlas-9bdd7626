@@ -1,0 +1,93 @@
+---
+title: "Zero-knowledge encryption model"
+description: "How ovlt's AES-256-GCM double-envelope encryption protects TOTP secrets and token seeds — the server never stores or sees plaintext credentials."
+---
+
+ovlt uses a double-envelope AES-256-GCM encryption model for all sensitive fields stored in the database. "Zero-knowledge" in this context means the server processes ciphertext at rest and in transit — plaintext only exists in memory during the specific request that needs it, and is never written to disk, logged, or returned in API responses. The encryption is implemented by the [hefesto](https://crates.io/crates/hefesto) crate.
+
+## What is encrypted
+
+Two categories of fields are encrypted before being stored in the database:
+
+- **TOTP secrets** — the seed used to generate time-based one-time passwords for MFA
+- **Token seeds** — per-user entropy used during token derivation
+
+All other fields (passwords, refresh tokens) use Argon2id hashing rather than encryption, since they only need to be verified, not recovered.
+
+## The double-envelope model
+
+Encryption uses two independent wrapping layers. Each plaintext value is encrypted with a tenant-specific key, and that key is itself stored encrypted using two separate environment keys.
+
+```text
+plaintext
+   │
+   ▼ encrypt with tenant_data_key (AES-256-GCM)
+ciphertext_level1
+   │
+   ▼ encrypt tenant_data_key with wrapped_tenant_key (AES-256-GCM)
+ciphertext_level2  ← stored in DB
+```
+
+The full key hierarchy is:
+
+```text
+MASTER_ENCRYPTION_KEY  (env var, never stored)
+   │ derives
+   ▼
+wrapped_tenant_key  (stored in tenants table, encrypted with MASTER_ENCRYPTION_KEY)
+   │ unwraps
+   ▼
+tenant_data_key  (in-memory only during request)
+   │ encrypts
+   ▼
+per-field ciphertext  (stored in DB)
+
+TENANT_WRAP_KEY  (env var, separate key — wraps tenant keys at a second envelope layer)
+```
+
+Each tenant has a unique `tenant_data_key`. The key is stored in the `tenants` table in encrypted form. To use it, ovlt decrypts it using `TENANT_WRAP_KEY` and `MASTER_ENCRYPTION_KEY` — neither of which is ever stored in the database. The decrypted `tenant_data_key` lives only in the `TenantContext` for the duration of a single request.
+
+## Key lifecycle
+
+On first run, if `MASTER_ENCRYPTION_KEY` or `TENANT_WRAP_KEY` are not set, ovlt generates cryptographically random 32-byte keys and prints them to stderr:
+
+```text
+╔══════════════════════════════════════════════════════╗
+║           OVLT — FIRST RUN: SECRETS GENERATED       ║
+║                                                      ║
+║  Save these to your .env — losing them means        ║
+║  ALL encrypted data becomes UNRECOVERABLE.          ║
+║                                                      ║
+║  JWT_SECRET=...                                     ║
+║  MASTER_ENCRYPTION_KEY=...                          ║
+║  TENANT_WRAP_KEY=...                                ║
+╚══════════════════════════════════════════════════════╝
+```
+
+<Warning>
+  Losing `MASTER_ENCRYPTION_KEY` or `TENANT_WRAP_KEY` makes all encrypted fields permanently unrecoverable. There is no key escrow or recovery mechanism. Save these values immediately after first run and store them in a secrets manager. Rotating them requires re-encrypting all tenant data.
+</Warning>
+
+## What "zero-knowledge" means here
+
+The server is zero-knowledge in the following sense:
+
+- Plaintext TOTP secrets and token seeds are never written to the database.
+- They are never logged or included in error messages.
+- They are never returned in API responses.
+- They exist in memory only during the specific request that must read or write them (for example, when verifying a TOTP code or issuing a token).
+
+This differs from the cryptographic zero-knowledge proof sense of the term. It means that a database dump, a compromised backup, or read access to the `tenants` or user data tables reveals only ciphertext — not the plaintext values that ciphertext protects.
+
+## The hefesto crate
+
+The encryption primitives are implemented in [hefesto](https://crates.io/crates/hefesto), published as a standalone Rust crate. hefesto provides the AES-256-GCM double-envelope encrypt and decrypt operations used by the `tenant_middleware` (to unwrap the tenant key on each request) and by the data access layer (to encrypt and decrypt individual fields).
+
+<CardGroup cols={2}>
+  <Card title="Architecture overview" icon="sitemap" href="/concepts/architecture">
+    See how the tenant key is decrypted per-request in the middleware stack.
+  </Card>
+  <Card title="Multi-tenancy" icon="building" href="/concepts/multi-tenancy">
+    How RLS and per-tenant encryption keys work together for data isolation.
+  </Card>
+</CardGroup>

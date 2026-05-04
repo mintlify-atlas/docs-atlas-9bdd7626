@@ -1,0 +1,201 @@
+---
+title: "Admin API — user management"
+description: "CRUD endpoints for users in a tenant. GET, POST, PUT, DELETE /users, plus verification codes, password reset tokens, and admin MFA disable."
+---
+
+The user management endpoints let you create and manage user accounts within a specific tenant. All endpoints require both the `X-OVLT-Admin-Key` header and the `X-Tenant-Slug` header to identify which tenant the operation applies to.
+
+<Info>
+  All endpoints on this page require `X-OVLT-Admin-Key` and `X-Tenant-Slug`. Replace `your-admin-key` and `acme` in the examples with your actual values.
+</Info>
+
+---
+
+## GET /users
+
+Lists all users in the specified tenant.
+
+### Request headers
+
+<ParamField header="X-OVLT-Admin-Key" type="string" required>
+  Server admin key.
+</ParamField>
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant to query.
+</ParamField>
+
+```bash
+curl http://localhost:3000/users \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+### Response
+
+```json
+[
+  {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "email": "alice@example.com",
+    "email_verified": true,
+    "mfa_enabled": false
+  }
+]
+```
+
+---
+
+## POST /users
+
+Creates a new user in the tenant with an email and password.
+
+### Request headers
+
+<ParamField header="X-OVLT-Admin-Key" type="string" required>
+  Server admin key.
+</ParamField>
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant in which to create the user.
+</ParamField>
+
+### Request body
+
+<ParamField body="email" type="string" required>
+  The user's email address. Must be unique within the tenant.
+</ParamField>
+
+<ParamField body="password" type="string" required>
+  Initial password for the user. Must meet the server's password policy.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/users \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "alice@example.com",
+    "password": "Secret1234!"
+  }'
+```
+
+### Response
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "email": "alice@example.com",
+  "email_verified": false,
+  "mfa_enabled": false
+}
+```
+
+---
+
+## GET /users/:id
+
+Returns a single user record by their UUID.
+
+```bash
+curl http://localhost:3000/users/550e8400-e29b-41d4-a716-446655440000 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+## PUT /users/:id
+
+Updates an existing user's details.
+
+### Request body
+
+<ParamField body="email" type="string">
+  New email address for the user.
+</ParamField>
+
+<ParamField body="password" type="string">
+  New password for the user.
+</ParamField>
+
+```bash
+curl -X PUT http://localhost:3000/users/550e8400-e29b-41d4-a716-446655440000 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "alice-new@example.com"
+  }'
+```
+
+---
+
+## DELETE /users/:id
+
+Permanently deletes a user from the tenant.
+
+```bash
+curl -X DELETE http://localhost:3000/users/550e8400-e29b-41d4-a716-446655440000 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+## GET /users/:id/verification-code
+
+Generates and returns an email verification code for the user. Use this when you need to verify a user's email address outside of the normal email flow — for example, to send a custom email or verify in a script.
+
+```bash
+curl http://localhost:3000/users/550e8400-e29b-41d4-a716-446655440000/verification-code \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+### Response
+
+```json
+{
+  "code": "123456"
+}
+```
+
+---
+
+## GET /users/:id/password-reset-token
+
+Generates and returns a password reset token for the user. Pass this token to `POST /auth/reset-password` to set a new password.
+
+```bash
+curl http://localhost:3000/users/550e8400-e29b-41d4-a716-446655440000/password-reset-token \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+### Response
+
+```json
+{
+  "token": "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+}
+```
+
+---
+
+## DELETE /users/:id/mfa
+
+Disables MFA for a user without requiring their TOTP code. This is an administrative override intended for situations where a user has lost access to their authenticator app.
+
+<Warning>
+  This action bypasses the user's TOTP verification. Only use it when the user has confirmed they have lost access to their authenticator app. The user should re-enroll MFA after regaining access.
+</Warning>
+
+```bash
+curl -X DELETE http://localhost:3000/users/550e8400-e29b-41d4-a716-446655440000/mfa \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+After disabling MFA via this endpoint, the user can log in with email and password alone. They can re-enable MFA themselves via `POST /auth/mfa/setup` after logging in.

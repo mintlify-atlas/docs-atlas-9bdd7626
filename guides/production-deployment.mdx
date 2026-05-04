@@ -1,0 +1,184 @@
+---
+title: "Deploy ovlt to production"
+description: "Harden ovlt for production: pin secrets, enable SSL, configure CORS, set the issuer URL, generate an RSA key, and set up a reverse proxy."
+---
+
+Running ovlt in development mode is intentionally permissive — secrets are auto-generated, CORS is wide open, and TLS is not enforced. Before exposing ovlt to the internet, you need to lock down each of these defaults. This guide walks through every required hardening step.
+
+<Steps>
+  <Step title="Save and pin your generated secrets">
+    On first run, ovlt auto-generates `JWT_SECRET`, `MASTER_ENCRYPTION_KEY`, and `TENANT_WRAP_KEY` and prints them to stderr:
+
+    ```
+    ╔══════════════════════════════════════════════════════╗
+    ║           OVLT — FIRST RUN: SECRETS GENERATED       ║
+    ║                                                      ║
+    ║  JWT_SECRET=<base64>                                 ║
+    ║  MASTER_ENCRYPTION_KEY=<base64>                      ║
+    ║  TENANT_WRAP_KEY=<base64>                            ║
+    ╚══════════════════════════════════════════════════════╝
+    ```
+
+    Copy these values and re-run the container with them explicitly set:
+
+    ```bash
+    docker run -d \
+      --name ovlt \
+      -p 3000:3000 \
+      -e DATABASE_URL=postgresql://user:pass@host:5432/ovlt \
+      -e JWT_SECRET=<value-from-logs> \
+      -e MASTER_ENCRYPTION_KEY=<value-from-logs> \
+      -e TENANT_WRAP_KEY=<value-from-logs> \
+      -e OVLT_ADMIN_KEY=your-admin-key \
+      -e OVLT_BOOTSTRAP_ADMIN_EMAIL=admin@example.com \
+      -e OVLT_BOOTSTRAP_ADMIN_PASSWORD=Admin1234! \
+      ghcr.io/shrpp/ovlt-core:latest
+    ```
+
+    <Warning>
+    Losing these secrets makes all encrypted data in the database unrecoverable. Store them in a secrets manager (e.g. AWS Secrets Manager, HashiCorp Vault, or a `.env` file outside version control).
+    </Warning>
+  </Step>
+
+  <Step title="Set ENVIRONMENT=production">
+    Setting `ENVIRONMENT=production` enables several hardened behaviors:
+
+    - Structured JSON logs (instead of human-readable output)
+    - Strict CORS enforcement (wildcard `*` causes startup failure)
+    - `sslmode=require` enforced on `DATABASE_URL` (startup fails without it)
+
+    Add it to your environment:
+
+    ```bash
+    ENVIRONMENT=production
+    ```
+  </Step>
+
+  <Step title="Set OVLT_ISSUER to your public HTTPS URL">
+    The issuer URL is embedded in the `iss` claim of every issued id_token and in the OIDC discovery document. It must match what clients use to verify tokens.
+
+    ```bash
+    OVLT_ISSUER=https://auth.example.com
+    ```
+
+    This value must be a fully-qualified HTTPS URL. Clients and relying parties that verify the `iss` claim will reject tokens if this does not match.
+  </Step>
+
+  <Step title="Set CORS_ALLOWED_ORIGINS explicitly">
+    In development, `CORS_ALLOWED_ORIGINS` defaults to `*`. In production with `ENVIRONMENT=production`, a wildcard causes ovlt to refuse to start.
+
+    Set an explicit comma-separated list of allowed origins:
+
+    ```bash
+    CORS_ALLOWED_ORIGINS=https://app.example.com,https://admin.example.com
+    ```
+
+    <Warning>
+    `CORS_ALLOWED_ORIGINS=*` combined with `ENVIRONMENT=production` will cause ovlt to fail at startup. Set explicit origins before deploying.
+    </Warning>
+  </Step>
+
+  <Step title="Generate and pin an RSA private key">
+    ovlt signs id_tokens with RS256. If `RSA_PRIVATE_KEY` is not set, an ephemeral key is generated at startup — meaning the JWKS endpoint will serve a new public key after every restart, breaking token verification for any client that cached the old key.
+
+    Generate a persistent PKCS8 key and base64-encode it for use as an environment variable:
+
+    ```bash
+    openssl genrsa 2048 | openssl pkcs8 -topk8 -nocrypt -out key.pem
+    base64 -i key.pem | tr -d '\n'
+    # paste the output as RSA_PRIVATE_KEY
+    ```
+
+    Then set it in your environment:
+
+    ```bash
+    RSA_PRIVATE_KEY=<base64-encoded-pkcs8-pem>
+    ```
+
+    Store the generated `key.pem` securely and delete it from disk after encoding.
+  </Step>
+
+  <Step title="Configure DATABASE_URL with SSL">
+    In production, the database connection must use SSL. Include `sslmode=require` in the connection string:
+
+    ```bash
+    DATABASE_URL=postgresql://ovlt:password@db.example.com:5432/ovlt?sslmode=require
+    ```
+
+    With `ENVIRONMENT=production` set, ovlt will refuse to start if `sslmode=require` is absent from the URL.
+  </Step>
+
+  <Step title="Configure a reverse proxy">
+    ovlt itself terminates HTTP — TLS must be handled at the reverse proxy layer. Place ovlt behind nginx, Caddy, or a cloud load balancer that:
+
+    - Terminates TLS on port 443 with a valid certificate
+    - Proxies requests to ovlt on its internal port (default `3000`)
+    - Sets `X-Forwarded-For` and `X-Forwarded-Proto` headers
+
+    ovlt sets `Strict-Transport-Security`, `X-Frame-Options`, `Content-Security-Policy`, and other security headers on every response — no reverse proxy configuration is needed for these.
+  </Step>
+
+  <Step title="Use the production Docker Compose file">
+    The repository includes a `docker-compose.prod.yml` that wires up the required production settings. It reads secrets from environment variables, sets the container to read-only, and mounts a tmpfs for `/tmp`. Update `DATABASE_URL` to include `sslmode=require` for production:
+
+    ```yaml docker-compose.prod.yml
+    services:
+      postgres:
+        environment:
+          POSTGRES_PASSWORD: "${POSTGRES_PASSWORD}"
+        ports: []
+
+      ovlt-core:
+        image: ghcr.io/ovlt/ovlt-core:latest
+        environment:
+          ENVIRONMENT: production
+          DATABASE_URL: "postgresql://ovlt:${POSTGRES_PASSWORD}@postgres:5432/ovlt?sslmode=require"
+          JWT_SECRET: "${JWT_SECRET}"
+          MASTER_ENCRYPTION_KEY: "${MASTER_ENCRYPTION_KEY}"
+          TENANT_WRAP_KEY: "${TENANT_WRAP_KEY}"
+          CORS_ALLOWED_ORIGINS: "${CORS_ALLOWED_ORIGINS}"
+        restart: always
+        read_only: true
+        tmpfs:
+          - /tmp
+        command: ["./ovlt-core", "--migrate"]
+    ```
+
+    Create a `.env` file alongside the compose file with your actual secret values, then run:
+
+    ```bash
+    docker compose -f docker-compose.prod.yml up -d
+    ```
+  </Step>
+</Steps>
+
+## Production checklist
+
+Before going live, verify every item in this checklist:
+
+```
+DATABASE_URL          includes sslmode=require
+JWT_SECRET            saved and pinned
+MASTER_ENCRYPTION_KEY saved and pinned
+TENANT_WRAP_KEY       saved and pinned
+OVLT_ISSUER           set to public HTTPS URL
+ENVIRONMENT           production
+CORS_ALLOWED_ORIGINS  explicit list (no wildcard)
+RSA_PRIVATE_KEY       set (or accept key rotation on restart)
+OVLT_ADMIN_KEY        set to a strong random value
+```
+
+Additional hardening from `security.md`:
+
+```
+[ ] OVLT_ADMIN_KEY set to strong random value
+[ ] JWT_SECRET, MASTER_ENCRYPTION_KEY, TENANT_WRAP_KEY saved and pinned
+[ ] RSA_PRIVATE_KEY set (avoid ephemeral key rotation on restart)
+[ ] ENVIRONMENT=production
+[ ] DATABASE_URL includes sslmode=require
+[ ] CORS_ALLOWED_ORIGINS set explicitly (no wildcard)
+[ ] OVLT_ISSUER set to HTTPS public URL
+[ ] TLS termination at reverse proxy (nginx, Caddy, etc.)
+[ ] Container runs as non-root (Dockerfile uses USER 65534)
+[ ] Postgres access restricted to ovlt_rls role only
+```

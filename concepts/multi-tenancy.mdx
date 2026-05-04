@@ -1,0 +1,71 @@
+---
+title: "Multi-tenancy and tenant isolation"
+description: "How ovlt enforces per-tenant data isolation using PostgreSQL Row-Level Security — configured at the database layer, not the application layer."
+---
+
+ovlt is multi-tenant by design: every resource — users, clients, roles, sessions, refresh tokens, and audit log entries — belongs to a tenant row in the `tenants` table and carries a `tenant_id` foreign key. Isolation between tenants is enforced by PostgreSQL Row-Level Security (RLS), not by application-level `WHERE` clauses. A query running in the wrong tenant context returns zero rows; it does not return a 403 or an error that reveals the existence of the other tenant's data.
+
+## How tenant resolution works
+
+Each request must identify its tenant before any data access occurs. The `tenant_middleware` runs early in the pipeline and resolves the tenant from request headers:
+
+```text
+X-OVLT-Tenant-ID: <uuid>      — resolved by UUID directly
+X-OVLT-Tenant-Slug: <slug>    — resolved by human-readable slug
+```
+
+Once the tenant record is found, the middleware decrypts the per-tenant encryption key and stores both the `tenant_id` UUID and the decrypted key in the `TenantContext` extension on the request. Every handler downstream can read from this context without making additional database calls.
+
+## How RLS enforcement works
+
+The application connects to PostgreSQL as the `ovlt_rls` role — a non-superuser role with no ability to bypass RLS. Before each data-accessing statement, the application sets a session-local variable that the RLS policies read:
+
+```sql
+SET LOCAL app.tenant_id = '<uuid>';
+```
+
+`SET LOCAL` scopes the variable to the current transaction. All data tables define an RLS policy with a `USING` clause that references this variable:
+
+```sql
+-- Conceptual RLS policy on every data table
+CREATE POLICY tenant_isolation ON users
+  USING (tenant_id = current_setting('app.tenant_id')::uuid);
+```
+
+Every `SELECT`, `INSERT`, `UPDATE`, and `DELETE` on a protected table is automatically filtered through this policy. `FORCE ROW LEVEL SECURITY` is applied to all tables so that even the table owner cannot bypass the policy.
+
+<Note>
+  Because RLS is enforced at the database layer, even a SQL injection vulnerability that achieves arbitrary query execution within the application's database session cannot read another tenant's data. The RLS policy filters the query result before it is returned to the application — the attacker's query runs as `ovlt_rls` with the current `app.tenant_id` set, so only the current tenant's rows are visible.
+</Note>
+
+## The ovlt_rls role
+
+The application connects as `ovlt_rls`, which is:
+
+- A non-superuser PostgreSQL role
+- Subject to RLS on all data tables (cannot bypass with `SET row_security = off`)
+- Granted only the permissions required for normal operation — no `BYPASSRLS` attribute
+
+Restricting the database access to this role is part of the [hardening checklist](/security/hardening). If your PostgreSQL user has superuser privileges or `BYPASSRLS`, RLS offers no protection.
+
+## Tenant key decryption on every request
+
+In addition to data isolation, the `tenant_middleware` decrypts the per-tenant AES-256-GCM encryption key for use during the request. This key is stored encrypted in the `tenants` table and is only decrypted in memory for the duration of a single request. See [Zero-knowledge encryption model](/concepts/encryption) for the full key hierarchy.
+
+## Summary
+
+<AccordionGroup>
+  <Accordion title="What happens if app.tenant_id is not set?">
+    PostgreSQL treats `current_setting('app.tenant_id')` as an error or returns an empty string, which causes the `USING` clause to evaluate to false for every row. No data is returned. Requests that reach the database without a resolved tenant context are rejected earlier by `tenant_middleware` returning a 401.
+  </Accordion>
+  <Accordion title="Can a bug in application code leak cross-tenant data?">
+    Only if the bug bypasses `tenant_middleware` entirely and directly executes a raw query without setting `app.tenant_id`. Normal handler code reads `TenantContext` from the request extension, which is always set by the middleware or the request is rejected. The RLS policy at the DB layer acts as a second enforcement point.
+  </Accordion>
+  <Accordion title="Does RLS apply to admin endpoints?">
+    Yes. Admin endpoints also run through the tenant middleware and connect as `ovlt_rls`. The admin API operates on a specific tenant's data — it does not have a cross-tenant view.
+  </Accordion>
+</AccordionGroup>
+
+<Card title="Architecture overview" icon="sitemap" href="/concepts/architecture">
+  See where the tenant middleware fits in the full request pipeline.
+</Card>

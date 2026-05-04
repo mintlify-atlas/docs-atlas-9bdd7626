@@ -1,0 +1,140 @@
+---
+title: "Token types and lifecycle"
+description: "Access tokens (HS256), refresh tokens, and RS256 OIDC id_tokens in ovlt — issuance, claims, rotation, JTI blocklist, and revocation explained."
+---
+
+ovlt issues three token types: short-lived HS256 JWT access tokens, opaque long-lived refresh tokens stored as hashes, and OIDC id_tokens signed with RS256. Each type has a distinct signing method, storage strategy, and revocation path designed to minimize the blast radius of a compromised credential.
+
+## Access tokens
+
+Access tokens are HS256-signed JWTs, signed with `JWT_SECRET`. They are short-lived (15 minutes by default, configurable via `JWT_EXPIRATION_MINUTES`) and verified by the auth middleware or via the introspection endpoint.
+
+<Note>
+  Access tokens are signed with HS256 (`JWT_SECRET`), not RS256. Only OIDC **id_tokens** are RS256-signed and verifiable via the JWKS endpoint. Resource servers should use the introspection endpoint (`POST /oauth/introspect`) to validate access tokens server-side.
+</Note>
+
+**Claims included in every user access token:**
+
+| Claim | Description |
+|---|---|
+| `sub` | User UUID |
+| `tid` | Tenant UUID |
+| `email` | User email address |
+| `exp` | Expiry Unix timestamp |
+| `iat` | Issued-at Unix timestamp |
+| `jti` | Unique token ID (UUID) |
+| `realm_access` | Object with `roles` and `permissions` arrays |
+| `resource_access` | Per-client roles map (when client roles are assigned) |
+
+**Example decoded user access token payload:**
+
+```json
+{
+  "sub": "a1b2c3d4-0000-0000-0000-000000000001",
+  "tid": "b0c1d2e3-3333-3333-3333-444444444444",
+  "email": "user@example.com",
+  "exp": 1746400800,
+  "iat": 1746399900,
+  "jti": "f9e8d7c6-1111-1111-1111-222222222222",
+  "realm_access": {
+    "roles": [],
+    "permissions": []
+  }
+}
+```
+
+**M2M client credential tokens** have a different structure (`sub` is the `client_id`, plus `scope` and `roles` claims):
+
+```json
+{
+  "sub": "<client_id>",
+  "tid": "<tenant_uuid>",
+  "exp": 1714300000,
+  "iat": 1714299100,
+  "jti": "<uuid>",
+  "scope": "openid",
+  "roles": ["admin", "data-reader"]
+}
+```
+
+Every issued `jti` is recorded in the database. The auth middleware checks the JTI blocklist on every protected request — a replayed or explicitly revoked token is rejected before the handler executes.
+
+## Refresh tokens
+
+Refresh tokens are opaque random values — they carry no claims and are not JWTs. Their default lifetime is 30 days (configurable via `REFRESH_TOKEN_EXPIRATION_DAYS`).
+
+**Storage and verification:**
+
+The raw refresh token is never stored. When issued, ovlt stores a SHA-256 hash of the token in the database. On use, the incoming token is re-hashed and compared to the stored hash — if it matches, the token is valid and a new one is issued.
+
+**Rotation:**
+
+Every time a refresh token is used to obtain a new access token, the old refresh token is invalidated and a new one is issued in a single atomic operation. If an attacker obtains and uses a refresh token before the legitimate user does, the legitimate user's next request will fail and they will need to re-authenticate — providing a detectable signal that a token was stolen.
+
+**Revocation:**
+
+A refresh token can be revoked explicitly via the revocation endpoint. Revocation is immediate — the token is deleted from the database and no new access tokens can be issued from it.
+
+## id_tokens (OIDC)
+
+id_tokens are issued only for the `authorization_code` flow when `openid` is included in the requested scope. They are RS256-signed JWTs (using the key at `RSA_PRIVATE_KEY`) containing standard OIDC claims that describe the authenticated user to the client application. Because they are RS256-signed, they can be verified by clients using the JWKS endpoint at `/.well-known/jwks.json`.
+
+**Standard OIDC claims included:**
+
+- `sub` — subject (user UUID)
+- `iss` — issuer
+- `aud` — client ID
+- `exp` and `iat`
+- `email`, `name`, and other standard profile claims where available
+
+id_tokens are not access tokens — they are not accepted by the auth middleware for API access. They are intended to be decoded and read by the client to establish the user's identity, not to be forwarded to resource servers.
+
+## Authorization code flow
+
+The following shows the complete token issuance sequence for the `authorization_code` grant:
+
+```text
+1. Client redirects user to /oauth/authorize
+      params: response_type=code, client_id, redirect_uri,
+              scope, state, code_challenge (PKCE), code_challenge_method=S256
+
+2. User authenticates (login + optional MFA)
+
+3. ovlt redirects to redirect_uri with:
+      ?code=<authorization_code>&state=<state>
+
+4. Client POSTs to /oauth/token
+      grant_type=authorization_code, code, redirect_uri,
+      code_verifier (PKCE), client_id, client_secret
+
+5. ovlt responds with:
+      {
+        "access_token": "<jwt>",
+        "token_type": "Bearer",
+        "expires_in": 900,
+        "refresh_token": "<opaque>",
+        "id_token": "<jwt>"
+      }
+
+6. Client uses access_token as Bearer on protected API requests.
+   Client uses refresh_token to obtain a new access_token when it expires.
+```
+
+## JTI blocklist and revocation
+
+Every access token JTI is stored in the database when the token is issued. When a token is revoked — either explicitly or as a side effect of a refresh token rotation — the JTI is added to a blocklist table. The auth middleware checks this table on every request.
+
+Expired JTI entries are cleaned up by the background task that runs every 6 hours, keeping the blocklist table from growing unboundedly.
+
+<Note>
+  Token revocation in ovlt is immediate at the introspection layer and at the auth middleware layer. Resource servers that verify tokens locally by checking the JWT signature and expiry without calling introspect will not see the revocation until the token expires naturally. For sensitive operations, use introspection.
+</Note>
+
+<CardGroup cols={2}>
+  <Card title="OAuth API reference" icon="code" href="/api/oauth">
+    Full HTTP reference for /oauth/authorize, /oauth/token, /oauth/introspect, and /oauth/revoke.
+  </Card>
+  <Card title="Architecture overview" icon="sitemap" href="/concepts/architecture">
+    Where token validation fits in the middleware stack.
+  </Card>
+</CardGroup>

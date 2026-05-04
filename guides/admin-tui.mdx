@@ -1,0 +1,137 @@
+---
+title: "Manage ovlt with the Admin TUI"
+description: "Install and use the ovlt terminal UI to manage tenants, users, OAuth2 clients, roles, permissions, sessions, and audit logs without a web browser."
+---
+
+The `ovlt` binary is a terminal UI that connects to a running ovlt server over HTTP. It gives you full control over tenants, users, OAuth2 clients, roles, permissions, sessions, and audit logs — no web browser or REST client needed. All operations map 1:1 to the underlying API.
+
+## Install
+
+Download the binary for your platform from [GitHub Releases](https://github.com/shrpp/ovlt/releases/latest).
+
+<CodeGroup>
+
+```bash macOS (Apple Silicon)
+curl -Lo ovlt https://github.com/shrpp/ovlt/releases/latest/download/ovlt-aarch64-apple-darwin
+xattr -dr com.apple.quarantine ovlt   # required — binary is unsigned in alpha
+chmod +x ovlt && sudo mv ovlt /usr/local/bin/
+```
+
+```bash macOS (Intel)
+curl -Lo ovlt https://github.com/shrpp/ovlt/releases/latest/download/ovlt-x86_64-apple-darwin
+xattr -dr com.apple.quarantine ovlt   # required — binary is unsigned in alpha
+chmod +x ovlt && sudo mv ovlt /usr/local/bin/
+```
+
+```bash Linux (x86_64)
+curl -Lo ovlt https://github.com/shrpp/ovlt/releases/latest/download/ovlt-x86_64-unknown-linux-gnu
+chmod +x ovlt && sudo mv ovlt /usr/local/bin/
+```
+
+```bash Linux (ARM64)
+curl -Lo ovlt https://github.com/shrpp/ovlt/releases/latest/download/ovlt-aarch64-unknown-linux-gnu
+chmod +x ovlt && sudo mv ovlt /usr/local/bin/
+```
+
+```powershell Windows
+curl -Lo ovlt.exe https://github.com/shrpp/ovlt/releases/latest/download/ovlt-x86_64-pc-windows-msvc.exe
+.\ovlt.exe --url http://localhost:3000
+```
+
+</CodeGroup>
+
+<Note>
+**Windows:** SmartScreen will show a warning because the binary is not yet code-signed. This is expected for alpha builds. Click **More info → Run anyway** to proceed.
+</Note>
+
+## First-time setup
+
+<Steps>
+  <Step title="Start the ovlt server">
+    Make sure your ovlt server is running and accessible. If you haven't set it up yet, see the [getting started guide](/quickstart).
+  </Step>
+
+  <Step title="Connect to the server">
+    Pass the server URL via the `--url` flag or the `OVLT_URL` environment variable:
+
+    ```bash
+    ovlt --url http://localhost:3000
+    # or
+    OVLT_URL=http://localhost:3000 ovlt
+    ```
+  </Step>
+
+  <Step title="Enter your Admin Key">
+    On launch you are prompted for the **Admin Key**. This is the value you set in the `OVLT_ADMIN_KEY` environment variable when starting the server.
+  </Step>
+
+  <Step title="Navigate the TUI">
+    Use the keyboard shortcuts below to move between tabs and manage resources. Press `?` at any time to toggle inline help.
+  </Step>
+</Steps>
+
+## Keyboard navigation
+
+| Key | Action |
+|-----|--------|
+| `Tab` / `Shift+Tab` | Move between tabs |
+| `↑` / `↓` or `j` / `k` | Move selection up/down |
+| `Enter` | Open item / confirm action |
+| `Esc` | Close modal / cancel |
+| `n` | Create new item |
+| `d` | Delete selected item |
+| `e` | Edit selected item |
+| `r` | Manage roles (M2M clients only) |
+| `?` | Toggle help overlay |
+| `q` | Quit |
+
+## Tabs
+
+### Tenants
+
+List, create, and manage tenants. Each tenant is fully isolated — users, clients, roles, and permissions belong to a single tenant. Select a tenant here before switching to other tabs to scope all subsequent operations to that tenant.
+
+### Users
+
+Lists all users in the selected tenant. Available actions:
+
+- Create users
+- View and edit user details
+- Delete users
+- Reset passwords (generates a reset token)
+- Get verification codes
+
+### Clients
+
+OAuth 2.0 clients within the selected tenant. Each client has the following fields:
+
+| Field | Description |
+|-------|-------------|
+| **Name** | Display name for the client |
+| **Client ID** | Auto-generated identifier |
+| **Client Secret** | Auto-generated; shown once on creation |
+| **Grant Types** | `authorization_code`, `client_credentials`, or both |
+| **Redirect URIs** | Required for `authorization_code` clients |
+| **Scopes** | Space-separated list of allowed scopes |
+
+For `client_credentials` (M2M) clients, press `r` on the selected client to open the role assignment panel.
+
+### Roles
+
+Manage roles for the selected tenant. Roles can be assigned to both users and M2M clients, and are embedded in issued JWTs to enable RBAC checks in downstream services.
+
+### Permissions
+
+Fine-grained permissions scoped to the selected tenant. Permissions are assigned to roles, and roles are assigned to users or clients — giving you a two-level authorization model.
+
+### Sessions
+
+Active sessions for the selected tenant. Press `d` on a session to revoke it immediately. Revoking a session invalidates the associated refresh token.
+
+### Audit Log
+
+Read-only view of all authentication events for the selected tenant: logins, logouts, failures, MFA events, and token issuances. Events include the timestamp, user, IP address, and outcome.
+
+<Tip>
+All TUI operations map 1:1 to API endpoints under `/tenants`, `/users`, `/clients`, `/roles`, and `/permissions`. For scripted or CI automation, use the API directly instead of the TUI.
+</Tip>

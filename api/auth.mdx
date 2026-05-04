@@ -1,0 +1,498 @@
+---
+title: "Auth API — user registration, login, and MFA"
+description: "POST /auth/register, /auth/login, /auth/refresh, /auth/logout, /auth/revoke, password reset, email OTP, and TOTP MFA endpoints. All require X-Tenant-Slug."
+---
+
+The auth API handles everything related to user identity within a tenant: account creation, credential-based login, session management, password reset, email verification, and TOTP-based multi-factor authentication. Every request must include the `X-Tenant-Slug` header so ovlt can resolve the correct tenant context before processing.
+
+<Note>
+  All endpoints below require the `X-Tenant-Slug: <slug>` header. Protected endpoints additionally require `Authorization: Bearer <access_token>`.
+</Note>
+
+---
+
+## Registration and login
+
+<AccordionGroup>
+
+<Accordion title="POST /auth/register">
+
+Register a new user account within the tenant.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant to register the user under.
+</ParamField>
+
+<ParamField body="email" type="string" required>
+  The user's email address.
+</ParamField>
+
+<ParamField body="password" type="string" required>
+  The user's password. Must be sufficiently strong (e.g., `Secret1234!`).
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/auth/register \
+  -H "X-Tenant-Slug: master" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "user@example.com",
+    "password": "Secret1234!"
+  }'
+```
+
+A successful registration returns `200 OK` with no token. The user can then log in immediately.
+
+</Accordion>
+
+<Accordion title="POST /auth/login">
+
+Authenticate with email and password. Returns an access token and a refresh token on success.
+
+If MFA is enabled on the account, this endpoint returns `{"mfa_required": true}` instead of tokens. The client must then call `POST /auth/mfa/challenge` to complete login.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant.
+</ParamField>
+
+<ParamField body="email" type="string" required>
+  The user's email address.
+</ParamField>
+
+<ParamField body="password" type="string" required>
+  The user's password.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/auth/login \
+  -H "X-Tenant-Slug: master" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "user@example.com",
+    "password": "Secret1234!"
+  }'
+```
+
+```json
+{
+  "access_token": "eyJ...",
+  "refresh_token": "...",
+  "token_type": "Bearer",
+  "expires_in": 900
+}
+```
+
+<ResponseField name="access_token" type="string" required>
+  Short-lived JWT (HS256). Default TTL: 15 minutes.
+</ResponseField>
+
+<ResponseField name="refresh_token" type="string" required>
+  Long-lived opaque token. Default TTL: 30 days. Stored as a SHA-256 hash. Rotated on every use.
+</ResponseField>
+
+<ResponseField name="token_type" type="string" required>
+  Always `"Bearer"`.
+</ResponseField>
+
+<ResponseField name="expires_in" type="number" required>
+  Access token lifetime in seconds (default `900`).
+</ResponseField>
+
+</Accordion>
+
+<Accordion title="POST /auth/refresh">
+
+Exchange a refresh token for a new access token and a new refresh token. The old refresh token is immediately invalidated.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant.
+</ParamField>
+
+<ParamField body="refresh_token" type="string" required>
+  A valid, unexpired refresh token.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/auth/refresh \
+  -H "X-Tenant-Slug: master" \
+  -H "Content-Type: application/json" \
+  -d '{"refresh_token": "<refresh_token>"}'
+```
+
+Returns the same shape as `/auth/login`: `access_token`, `refresh_token`, `token_type`, `expires_in`.
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Session management
+
+<AccordionGroup>
+
+<Accordion title="POST /auth/logout">
+
+Invalidate the current session. The access token and associated refresh token are revoked.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant.
+</ParamField>
+
+<ParamField header="Authorization" type="string" required>
+  `Bearer <access_token>` — the token for the session to end.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/auth/logout \
+  -H "X-Tenant-Slug: master" \
+  -H "Authorization: Bearer <access_token>"
+```
+
+Returns `200 OK` on success.
+
+</Accordion>
+
+<Accordion title="POST /auth/revoke">
+
+Explicitly revoke a refresh token. Use this when you want to invalidate a specific long-lived token without ending the current access token session.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant.
+</ParamField>
+
+<ParamField header="Authorization" type="string" required>
+  `Bearer <access_token>` of the authenticated user.
+</ParamField>
+
+<ParamField body="token" type="string" required>
+  The refresh token to revoke.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/auth/revoke \
+  -H "X-Tenant-Slug: master" \
+  -H "Authorization: Bearer <access_token>" \
+  -H "Content-Type: application/json" \
+  -d '{"token": "<refresh_token>"}'
+```
+
+Returns `200 OK` on success.
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Password reset
+
+<AccordionGroup>
+
+<Accordion title="POST /auth/forgot-password">
+
+Trigger the password reset flow. ovlt generates a reset token that your email delivery layer can include in a reset link.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant.
+</ParamField>
+
+<ParamField body="email" type="string" required>
+  The email address of the account to reset.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/auth/forgot-password \
+  -H "X-Tenant-Slug: master" \
+  -H "Content-Type: application/json" \
+  -d '{"email": "user@example.com"}'
+```
+
+Always returns `200 OK` regardless of whether the email exists (to prevent user enumeration). Retrieve the reset token via the admin API if you need to deliver it manually: `GET /users/:id/password-reset-token`.
+
+</Accordion>
+
+<Accordion title="POST /auth/reset-password">
+
+Complete a password reset using the token issued by the forgot-password flow.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant.
+</ParamField>
+
+<ParamField body="token" type="string" required>
+  The password reset token from the email link.
+</ParamField>
+
+<ParamField body="password" type="string" required>
+  The user's new password.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/auth/reset-password \
+  -H "X-Tenant-Slug: master" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "token": "<reset_token>",
+    "password": "NewSecret1234!"
+  }'
+```
+
+Returns `200 OK` on success. The user can then log in with the new password.
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Email verification
+
+<Accordion title="POST /auth/verify-otp">
+
+Verify an email one-time password (OTP) sent to the user's address during registration or on demand.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant.
+</ParamField>
+
+<ParamField body="code" type="string" required>
+  The 6-digit OTP code from the verification email.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/auth/verify-otp \
+  -H "X-Tenant-Slug: master" \
+  -H "Content-Type: application/json" \
+  -d '{"code": "123456"}'
+```
+
+Returns `200 OK` on success, marking the user's email as verified.
+
+<Note>
+  Retrieve a user's verification code via the admin endpoint `GET /users/:id/verification-code` if you need to deliver it through a custom email provider.
+</Note>
+
+</Accordion>
+
+---
+
+## MFA (TOTP)
+
+OVLT supports TOTP-based multi-factor authentication (RFC 6238), compatible with Google Authenticator, Authy, 1Password, and any standard TOTP app. TOTP secrets are stored encrypted at rest using AES-256-GCM double-envelope encryption.
+
+<AccordionGroup>
+
+<Accordion title="POST /auth/mfa/setup">
+
+Initiate TOTP setup for the authenticated user. Returns a `secret` and a `qr_code` data URI to display in your UI.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant.
+</ParamField>
+
+<ParamField header="Authorization" type="string" required>
+  `Bearer <access_token>` of the user enabling MFA.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/auth/mfa/setup \
+  -H "Authorization: Bearer <access_token>" \
+  -H "X-Tenant-Slug: master"
+```
+
+```json
+{
+  "secret": "BASE32SECRET...",
+  "qr_code": "data:image/png;base64,..."
+}
+```
+
+<ResponseField name="secret" type="string" required>
+  Base32-encoded TOTP secret. Show this to the user as a fallback if they cannot scan the QR code.
+</ResponseField>
+
+<ResponseField name="qr_code" type="string" required>
+  PNG data URI (`data:image/png;base64,...`). Render directly as `<img src="...">` in your UI.
+</ResponseField>
+
+<Warning>
+  MFA is not yet active after setup. The user must call `/auth/mfa/confirm` with a valid TOTP code to activate it. Once confirmed, the plaintext secret is no longer retrievable — the user must re-setup if they lose their device.
+</Warning>
+
+</Accordion>
+
+<Accordion title="POST /auth/mfa/confirm">
+
+Confirm TOTP setup by verifying the first code from the authenticator app. MFA becomes active on the account after this call succeeds.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant.
+</ParamField>
+
+<ParamField header="Authorization" type="string" required>
+  `Bearer <access_token>` of the user confirming MFA.
+</ParamField>
+
+<ParamField body="totp_code" type="string" required>
+  6-digit TOTP code from the user's authenticator app.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/auth/mfa/confirm \
+  -H "Authorization: Bearer <access_token>" \
+  -H "X-Tenant-Slug: master" \
+  -H "Content-Type: application/json" \
+  -d '{"totp_code": "123456"}'
+```
+
+Returns `200 OK` on success. All subsequent logins for this account will require a TOTP code.
+
+</Accordion>
+
+<Accordion title="POST /auth/mfa/challenge">
+
+Complete login for an account with MFA enabled. Call this after `/auth/login` returns `{"mfa_required": true}`.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant.
+</ParamField>
+
+<ParamField body="email" type="string" required>
+  The user's email address.
+</ParamField>
+
+<ParamField body="totp_code" type="string" required>
+  6-digit TOTP code from the user's authenticator app.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/auth/mfa/challenge \
+  -H "X-Tenant-Slug: master" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "user@example.com",
+    "totp_code": "123456"
+  }'
+```
+
+On success, returns the same token response as `/auth/login`:
+
+```json
+{
+  "access_token": "eyJ...",
+  "refresh_token": "...",
+  "token_type": "Bearer",
+  "expires_in": 900
+}
+```
+
+<Note>
+  TOTP codes are 6 digits with a 30-second window and ±1 step tolerance to account for clock skew.
+</Note>
+
+</Accordion>
+
+<Accordion title="POST /auth/mfa/disable">
+
+Disable MFA on the authenticated user's account. Requires the current TOTP code as confirmation.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant.
+</ParamField>
+
+<ParamField header="Authorization" type="string" required>
+  `Bearer <access_token>` of the user disabling MFA.
+</ParamField>
+
+<ParamField body="totp_code" type="string" required>
+  6-digit TOTP code to confirm intent.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/auth/mfa/disable \
+  -H "Authorization: Bearer <access_token>" \
+  -H "X-Tenant-Slug: master" \
+  -H "Content-Type: application/json" \
+  -d '{"totp_code": "123456"}'
+```
+
+Returns `200 OK` on success. The account reverts to password-only login.
+
+<Tip>
+  If a user loses their authenticator and cannot generate a valid code, an admin can disable MFA on their behalf via `DELETE /users/:id/mfa` using the admin key.
+</Tip>
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Social login
+
+Social login endpoints redirect the browser to the OAuth provider. The callback is handled server-side at `/auth/:provider/callback`, which issues ovlt tokens and redirects back to the configured post-login URL.
+
+<AccordionGroup>
+
+<Accordion title="GET /auth/google">
+
+Initiate Google OAuth login. Redirects the browser to Google's authorization page.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant.
+</ParamField>
+
+```bash
+# Navigate the browser to:
+GET http://localhost:3000/auth/google
+```
+
+After the user authorizes, Google redirects to `/auth/google/callback`, which completes the flow and issues ovlt tokens.
+
+</Accordion>
+
+<Accordion title="GET /auth/github">
+
+Initiate GitHub OAuth login. Redirects the browser to GitHub's authorization page.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant.
+</ParamField>
+
+```bash
+# Navigate the browser to:
+GET http://localhost:3000/auth/github
+```
+
+After the user authorizes, GitHub redirects to `/auth/github/callback`, which completes the flow and issues ovlt tokens.
+
+</Accordion>
+
+</AccordionGroup>
+
+---
+
+## Current user
+
+<Accordion title="GET /users/me">
+
+Return the profile of the currently authenticated user.
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant.
+</ParamField>
+
+<ParamField header="Authorization" type="string" required>
+  `Bearer <access_token>`.
+</ParamField>
+
+```bash
+curl http://localhost:3000/users/me \
+  -H "Authorization: Bearer <access_token>" \
+  -H "X-Tenant-Slug: master"
+```
+
+Returns the authenticated user's profile object, including `id`, `email`, and account metadata.
+
+</Accordion>

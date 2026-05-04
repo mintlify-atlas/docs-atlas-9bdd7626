@@ -1,81 +1,201 @@
 ---
-title: "Quickstart"
-description: "Start building awesome documentation in minutes"
-icon: 'rocket'
+title: "Get started with ovlt"
+description: "Learn how to run ovlt with Docker, save generated secrets, connect the Admin TUI, and register your first OAuth2 client in under 10 minutes."
 ---
 
-## Get started in three steps
+ovlt ships as a single Docker image with no external dependencies beyond PostgreSQL. This guide walks you through starting the server, capturing the auto-generated secrets on first run, standing up a full stack with Docker Compose, installing the Admin TUI, and logging in for the first time.
 
-Get your documentation site running locally and make your first customization.
+## Prerequisites
 
-### Step 1: Set up your local environment
+- Docker (or Podman) installed and running
+- PostgreSQL 14+ — or use the Docker Compose setup in step 3, which starts one for you
 
-<AccordionGroup>
-  <Accordion icon="copy" title="Clone your docs locally">
-    During the onboarding process, you created a GitHub repository with your docs content if you didn't already have one. You can find a link to this repository in your [dashboard](https://dashboard.mintlify.com).
-    
-    To clone the repository locally so that you can make and preview changes to your docs, follow the [Cloning a repository](https://docs.github.com/en/repositories/creating-and-managing-repositories/cloning-a-repository) guide in the GitHub docs.
-  </Accordion>
-  <Accordion icon="rectangle-terminal" title="Start the preview server">
-    1. Install the Mintlify CLI: `npm i -g mint`
-    2. Navigate to your docs directory and run: `mint dev`
-    3. Open `http://localhost:3000` to see your docs live!
-    
-    <Tip>Your preview updates automatically as you edit files.</Tip>
-  </Accordion>
-</AccordionGroup>
+<Steps>
 
-### Step 2: Deploy your changes
+<Step title="Start ovlt">
 
-<AccordionGroup>
-  <Accordion icon="github" title="Install our GitHub app">
-    Install the Mintlify GitHub app from your [dashboard](https://dashboard.mintlify.com/settings/organization/github-app).
-    
-    Our GitHub app automatically deploys your changes to your docs site, so you don't need to manage deployments yourself.
-</Accordion>
-<Accordion icon="palette" title="Update your site name and colors">
-    For a first change, let's update the name and colors of your docs site.
+Pull and run the image. The three bootstrap variables create the master tenant and its first admin user on startup.
 
-    1. Open `docs.json` in your editor.
-    2. Change the `"name"` field to your project name.
-    3. Update the `"colors"` to match your brand.
-    4. Save and see your changes instantly at `http://localhost:3000`.
+```bash
+docker run -d \
+  --name ovlt \
+  -p 3000:3000 \
+  -e DATABASE_URL=postgresql://user:pass@host:5432/ovlt \
+  -e OVLT_ADMIN_KEY=your-admin-key \
+  -e OVLT_BOOTSTRAP_ADMIN_EMAIL=admin@example.com \
+  -e OVLT_BOOTSTRAP_ADMIN_PASSWORD=Admin1234! \
+  ghcr.io/shrpp/ovlt-core:latest
+```
 
-    <Tip>Try changing the primary color to see an immediate difference!</Tip>
-  </Accordion>
-</AccordionGroup>
+Verify the server is running:
 
-### Step 3: Go live
+```bash
+curl http://localhost:3000/health
+# {"status":"ok","version":"x.y.z"}
+```
 
-<Accordion icon="rocket" title="Publish your docs">
-  1. Commit and push your changes.
-  2. Your docs will update and be live in moments!
-</Accordion>
+</Step>
+
+<Step title="Save the generated secrets">
+
+On the very first run, if `JWT_SECRET`, `MASTER_ENCRYPTION_KEY`, or `TENANT_WRAP_KEY` are not set, ovlt auto-generates them and prints them to stderr:
+
+```
+╔══════════════════════════════════════════════════════╗
+║           OVLT — FIRST RUN: SECRETS GENERATED       ║
+║                                                      ║
+║  JWT_SECRET=<base64>                                 ║
+║  MASTER_ENCRYPTION_KEY=<base64>                      ║
+║  TENANT_WRAP_KEY=<base64>                            ║
+╚══════════════════════════════════════════════════════╝
+```
+
+<Warning>
+  Save these values immediately. Losing them makes all encrypted data permanently unrecoverable. Store them in a secrets manager, `.env` file, or your deployment platform's secret store before restarting the container.
+</Warning>
+
+Stop the container, then re-run with the secrets pinned:
+
+```bash
+docker run -d \
+  --name ovlt \
+  -p 3000:3000 \
+  -e DATABASE_URL=postgresql://user:pass@host:5432/ovlt \
+  -e JWT_SECRET=<value-from-logs> \
+  -e MASTER_ENCRYPTION_KEY=<value-from-logs> \
+  -e TENANT_WRAP_KEY=<value-from-logs> \
+  -e OVLT_ADMIN_KEY=your-admin-key \
+  -e OVLT_BOOTSTRAP_ADMIN_EMAIL=admin@example.com \
+  -e OVLT_BOOTSTRAP_ADMIN_PASSWORD=Admin1234! \
+  ghcr.io/shrpp/ovlt-core:latest
+```
+
+</Step>
+
+<Step title="Docker Compose with PostgreSQL">
+
+If you do not have an existing PostgreSQL instance, use the Compose file below. It starts a `postgres:16-alpine` container with a health check and wires it to ovlt.
+
+```yaml docker-compose.yml
+services:
+  postgres:
+    image: postgres:16
+    environment:
+      POSTGRES_USER: ovlt
+      POSTGRES_PASSWORD: ovlt
+      POSTGRES_DB: ovlt
+    volumes:
+      - pg_data:/var/lib/postgresql/data
+
+  ovlt:
+    image: ghcr.io/shrpp/ovlt-core:latest
+    ports:
+      - "3000:3000"
+    environment:
+      DATABASE_URL: postgresql://ovlt:ovlt@postgres:5432/ovlt
+      OVLT_ADMIN_KEY: change-me
+      OVLT_BOOTSTRAP_ADMIN_EMAIL: admin@example.com
+      OVLT_BOOTSTRAP_ADMIN_PASSWORD: Admin1234!
+      # Paste generated secrets here after first run
+      # JWT_SECRET:
+      # MASTER_ENCRYPTION_KEY:
+      # TENANT_WRAP_KEY:
+    depends_on:
+      postgres:
+        condition: service_started
+
+volumes:
+  pg_data:
+```
+
+Start the stack and tail the logs to capture the generated secrets:
+
+```bash
+docker compose up -d
+docker compose logs ovlt   # grab generated secrets from here
+```
+
+After saving the secrets, add them to the `environment` block in your Compose file and run `docker compose up -d` again.
+
+</Step>
+
+<Step title="Install the Admin TUI">
+
+The `ovlt` binary is a terminal UI for managing tenants, users, clients, roles, and permissions without a web browser. Download the binary for your platform from [GitHub Releases](https://github.com/shrpp/ovlt/releases/latest).
+
+<CodeGroup>
+
+```bash macOS (M1/M2/M3)
+curl -Lo ovlt https://github.com/shrpp/ovlt/releases/latest/download/ovlt-aarch64-apple-darwin
+xattr -dr com.apple.quarantine ovlt   # required — binary is unsigned in alpha
+chmod +x ovlt && sudo mv ovlt /usr/local/bin/
+```
+
+```bash macOS (Intel)
+curl -Lo ovlt https://github.com/shrpp/ovlt/releases/latest/download/ovlt-x86_64-apple-darwin
+xattr -dr com.apple.quarantine ovlt   # required — binary is unsigned in alpha
+chmod +x ovlt && sudo mv ovlt /usr/local/bin/
+```
+
+```bash Linux (x86_64)
+curl -Lo ovlt https://github.com/shrpp/ovlt/releases/latest/download/ovlt-x86_64-unknown-linux-gnu
+chmod +x ovlt && sudo mv ovlt /usr/local/bin/
+```
+
+```bash Linux (ARM64)
+curl -Lo ovlt https://github.com/shrpp/ovlt/releases/latest/download/ovlt-aarch64-unknown-linux-gnu
+chmod +x ovlt && sudo mv ovlt /usr/local/bin/
+```
+
+```powershell Windows
+curl -Lo ovlt.exe https://github.com/shrpp/ovlt/releases/latest/download/ovlt-x86_64-pc-windows-msvc.exe
+.\ovlt.exe --url http://localhost:3000
+```
+
+</CodeGroup>
+
+<Note>
+  On macOS, the `xattr` command removes Apple's quarantine flag. The binary is unsigned in alpha, so macOS Gatekeeper would otherwise block it. On Windows, SmartScreen will show a warning for the same reason — click **More info → Run anyway** to proceed.
+</Note>
+
+</Step>
+
+<Step title="First login via TUI">
+
+Connect the TUI to your running server:
+
+```bash
+ovlt --url http://localhost:3000
+# or export the URL so you don't have to type it every time
+export OVLT_URL=http://localhost:3000
+ovlt
+```
+
+When the TUI opens:
+
+1. Enter the value you set in `OVLT_ADMIN_KEY` when prompted for the Admin Key.
+2. A **master** tenant is created automatically on first startup using the bootstrap admin credentials you provided.
+3. Navigate with arrow keys and Tab. Press `?` at any time for the key map.
+
+From here you can create additional tenants, register OAuth2 clients, manage users, assign roles, and configure permissions — all without leaving the terminal.
+
+</Step>
+
+</Steps>
 
 ## Next steps
 
-Now that you have your docs running, explore these key features:
-
 <CardGroup cols={2}>
-
-<Card title="Write Content" icon="pen-to-square" href="/essentials/markdown">
-  Learn MDX syntax and start writing your documentation.
-</Card>
-
-<Card title="Customize style" icon="palette" href="/essentials/settings">
-  Make your docs match your brand perfectly.
-</Card>
-
-<Card title="Add code examples" icon="square-code" href="/essentials/code">
-  Include syntax-highlighted code blocks.
-</Card>
-
-<Card title="API documentation" icon="code" href="/api-reference/introduction">
-  Auto-generate API docs from OpenAPI specs.
-</Card>
-
+  <Card title="Configuration reference" icon="sliders" href="/configuration">
+    All environment variables, token lifetimes, CORS policy, RSA keys, and social login.
+  </Card>
+  <Card title="Admin TUI" icon="terminal" href="/guides/admin-tui">
+    Full reference for managing tenants, users, clients, roles, and permissions from the TUI.
+  </Card>
+  <Card title="M2M / client credentials" icon="server" href="/guides/m2m">
+    Authenticate services without user interaction using the client credentials grant.
+  </Card>
+  <Card title="API reference" icon="code" href="/api/overview">
+    Full HTTP API — auth, OIDC, and admin endpoints.
+  </Card>
 </CardGroup>
-
-<Note>
-  **Need help?** See our [full documentation](https://mintlify.com/docs) or join our [community](https://mintlify.com/community).
-</Note>

@@ -1,0 +1,90 @@
+---
+title: "ovlt: Auth infrastructure that fits in 20 MB"
+description: "ovlt is a self-hosted OIDC authorization server built with Rust. It handles PKCE, multi-tenant RLS isolation, and zero-knowledge encryption in a 20 MB binary."
+---
+
+ovlt is a self-hosted OIDC authorization server written in Rust. It runs the full OAuth2 Authorization Code + PKCE flow, issues RS256 id tokens, enforces multi-tenant isolation through PostgreSQL Row-Level Security, and encrypts credentials with AES-256-GCM double-envelope encryption — all in a single binary that idles at roughly 20 MB of RAM. No JVM, no Redis, no sidecars.
+
+<Note>
+  ovlt is currently in **alpha**. APIs and configuration may change without notice. Do not use in production until a stable release is announced.
+</Note>
+
+<CardGroup cols={2}>
+  <Card title="Quickstart" icon="rocket" href="/quickstart">
+    Run ovlt with Docker, save your secrets, and connect the Admin TUI in under 10 minutes.
+  </Card>
+  <Card title="Configuration reference" icon="sliders" href="/configuration">
+    All environment variables, token lifetimes, CORS, RSA keys, and social login settings.
+  </Card>
+</CardGroup>
+
+## What ovlt is for
+
+ovlt targets teams and individuals who need a real OIDC authorization server — one that issues standards-compliant tokens, isolates tenants at the database layer, and encrypts credentials at rest — but cannot justify the operational overhead of Keycloak, Authentik, or Zitadel on a small VPS or in a resource-constrained environment.
+
+It is a good fit when:
+
+- You self-host on a small server and every megabyte of RAM matters.
+- You need multi-tenant isolation without writing tenant-filtering logic in application code.
+- You want zero-knowledge encryption so the server never stores plaintext passwords or secrets.
+- You prefer a single binary with no external runtime dependencies beyond PostgreSQL.
+
+## Key features
+
+| Feature | What it provides |
+|:--------|:-----------------|
+| **OIDC authorization server** | Authorization Code + PKCE, `client_credentials` (M2M), RS256 id\_tokens, JWKS endpoint, OIDC discovery |
+| **Multi-tenant** | PostgreSQL RLS enforcement — tenant isolation at the database level, not the application level |
+| **Zero-knowledge encryption** | AES-256-GCM double-envelope at rest via [hefesto](https://crates.io/crates/hefesto) — the server never sees plaintext credentials |
+| **MFA** | TOTP support for authenticator apps (Authy, Google Authenticator, and others) |
+| **Social login** | Google and GitHub OAuth2 out of the box |
+| **Audit log** | Every auth event recorded — who, what, when, from where |
+| **Admin TUI** | Terminal UI to manage tenants, users, clients, roles, and permissions with guided wizard setup |
+| **Security by default** | Argon2id passwords, rotating refresh tokens, account lockout, per-IP rate limiting, HSTS, CSP |
+
+## Comparison with alternatives
+
+| | ovlt | Keycloak | Authentik | Zitadel |
+|:---|:---:|:---:|:---:|:---:|
+| RAM at idle | **~20 MB** | ~512 MB | ~735 MB | ~150 MB |
+| Startup time | **&lt;1 s** | 30–60 s | ~10 s | ~5 s |
+| Language | **Rust** | Java | Python | Go |
+| Zero-knowledge encryption | ✅ | ❌ | ❌ | ❌ |
+| Field-level encryption | ✅ | ❌ | ❌ | ❌ |
+| Multi-tenant built-in | ✅ | ✅ | ✅ | ✅ |
+| No external deps | ✅ | ❌ | ❌ (Redis) | ❌ |
+| PKCE required | ✅ | Optional | Optional | Optional |
+| Argon2id hashing | ✅ | ❌ (bcrypt) | ✅ | ✅ |
+| Runs on $6 VPS | ✅ | ❌ | ❌ | ⚠️ |
+| Pricing | **Free** | Free | Free | Free |
+
+## Technology stack
+
+| Layer | Technology | Why |
+|:------|:-----------|:----|
+| Runtime | Rust | Memory-safe, no garbage collector, zero-cost abstractions |
+| Web framework | Axum | Async, composable, built on Tokio |
+| Database | PostgreSQL + RLS | Tenant isolation enforced at the database level |
+| ORM | SeaORM | Type-safe queries, automatic migrations on startup |
+| Encryption | [hefesto](https://crates.io/crates/hefesto) | AES-256-GCM, double-envelope key wrapping, zero-knowledge design |
+| Hashing | Argon2id | Current recommended standard for password hashing |
+| Protocols | OAuth2, OIDC, JWT | RS256 id\_tokens, HS256 access tokens, JWKS endpoint |
+| Deployment | Docker + Compose | Single binary, no sidecars, no external dependencies except PostgreSQL |
+
+## Roadmap
+
+ovlt follows a staged path to stable beta. Each stage must be complete before the next begins.
+
+| Stage | Focus | Status |
+|:------|:------|:-------|
+| **Stage 1** | OIDC Compliance — `refresh_token` grant, `/oauth/userinfo`, RS256 access tokens, roles in introspect | In progress |
+| **Stage 2** | Email Delivery — SMTP via lettre, password reset, email verification | Pending |
+| **Stage 3** | TUI Completeness — Settings tab, Identity Providers tab wired to database | Pending |
+| **Stage 4** | Production Hardening — Semver releases, distroless Docker image, configurable rate limits | Pending |
+| **Stage 5** | Extended Features — HTTP integration tests, webhook events, WebAuthn/Passkeys, per-tenant social IDPs | Pending |
+
+Early access is targeted for Q3 2026.
+
+## License
+
+ovlt is released under [Elastic License 2.0](https://github.com/Shrpp/ovlt/blob/main/LICENSE). You are free to self-host and contribute. The license prohibits reselling ovlt or offering it as a managed service.

@@ -1,0 +1,97 @@
+---
+title: "Configure Google and GitHub social login"
+description: "Enable Google and GitHub OAuth2 social login in ovlt by setting provider credentials as environment variables. All three vars must be set per provider."
+---
+
+ovlt supports social login via Google and GitHub out of the box. When a user clicks "Sign in with Google" (or GitHub), they are redirected to the provider's OAuth2 authorization page. After the user grants access, the provider calls back to ovlt, which exchanges the code for a profile, finds or creates the local user record, and issues ovlt access and refresh tokens — all without any additional application code.
+
+Social login is configured entirely through environment variables. No database configuration or TUI steps are needed at this stage.
+
+<Note>
+Per-tenant social login configuration via the database (settable from the TUI) is on the roadmap for Stage 3. The current environment-variable approach applies globally across all tenants.
+</Note>
+
+## Set up Google login
+
+<Steps>
+  <Step title="Create a Google OAuth2 application">
+    Open the Google Cloud Console and navigate to **APIs & Services → Credentials**. Create a new OAuth 2.0 Client ID of type **Web application**. Under **Authorized redirect URIs**, add your callback URL:
+
+    ```
+    https://your-domain/auth/google/callback
+    ```
+
+    After creating the credential, Google will display your **Client ID** and **Client Secret**.
+  </Step>
+
+  <Step title="Set the environment variables">
+    Add all three Google variables to your ovlt environment. All three must be present for Google login to be enabled — if any one is missing, the provider is disabled at startup.
+
+    ```bash
+    GOOGLE_CLIENT_ID=your-google-client-id
+    GOOGLE_CLIENT_SECRET=your-google-client-secret
+    GOOGLE_REDIRECT_URL=https://your-domain/auth/google/callback
+    ```
+
+    The `GOOGLE_REDIRECT_URL` must match exactly what you registered in the Google Cloud Console.
+  </Step>
+
+  <Step title="Verify the login endpoint">
+    With the variables set and ovlt restarted, the Google login flow is available at:
+
+    ```
+    GET /auth/google
+    ```
+
+    Redirect users to this endpoint to begin the Google OAuth2 flow. The callback is handled automatically at `/auth/google/callback`.
+  </Step>
+</Steps>
+
+## Set up GitHub login
+
+<Steps>
+  <Step title="Create a GitHub OAuth App">
+    Open GitHub and navigate to **Settings → Developer settings → OAuth Apps**. Click **New OAuth App**. In the **Authorization callback URL** field, enter your callback URL:
+
+    ```
+    https://your-domain/auth/github/callback
+    ```
+
+    After registering the app, generate a **Client Secret** on the app's settings page. Copy both the **Client ID** and the secret.
+  </Step>
+
+  <Step title="Set the environment variables">
+    Add all three GitHub variables to your ovlt environment. As with Google, all three must be present for the provider to be enabled.
+
+    ```bash
+    GITHUB_CLIENT_ID=your-github-client-id
+    GITHUB_CLIENT_SECRET=your-github-client-secret
+    GITHUB_REDIRECT_URL=https://your-domain/auth/github/callback
+    ```
+
+    The `GITHUB_REDIRECT_URL` must match the **Authorization callback URL** registered in your GitHub OAuth App.
+  </Step>
+
+  <Step title="Verify the login endpoint">
+    With the variables set and ovlt restarted, the GitHub login flow is available at:
+
+    ```
+    GET /auth/github
+    ```
+
+    Redirect users to this endpoint to begin the GitHub OAuth2 flow. The callback is handled automatically at `/auth/github/callback`.
+  </Step>
+</Steps>
+
+## Auth endpoints reference
+
+| Provider | Login redirect | Callback (handled by ovlt) |
+|----------|---------------|---------------------------|
+| Google | `GET /auth/google` | `GET /auth/google/callback` |
+| GitHub | `GET /auth/github` | `GET /auth/github/callback` |
+
+The callback URLs follow the pattern `/auth/:provider/callback`. Register these exact URLs with your OAuth provider — any mismatch will cause the OAuth exchange to fail.
+
+<Warning>
+All three environment variables must be set for a provider to be enabled. Setting only one or two of `CLIENT_ID`, `CLIENT_SECRET`, and `REDIRECT_URL` for a provider will result in that provider being disabled at startup.
+</Warning>

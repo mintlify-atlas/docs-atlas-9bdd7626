@@ -1,0 +1,120 @@
+---
+title: "Authenticating API requests to ovlt"
+description: "How to authenticate ovlt API calls: X-OVLT-Admin-Key for admin endpoints, X-Tenant-Slug for tenant scope, and Authorization Bearer for user endpoints."
+---
+
+ovlt uses three distinct authentication mechanisms depending on the type of operation you are performing. Admin operations use a static key set at server startup. Tenant-scoped operations additionally require a tenant slug header to identify which tenant the request targets. User-facing protected endpoints require a short-lived Bearer token obtained from a login or token grant.
+
+## Auth requirements by endpoint group
+
+| Endpoint group | `X-OVLT-Admin-Key` | `X-Tenant-Slug` | `Authorization: Bearer` |
+|---|:---:|:---:|:---:|
+| `GET /health` | — | — | — |
+| `POST /auth/*` (register, login, refresh, MFA challenge) | — | Required | — |
+| `POST /auth/logout`, `POST /auth/revoke` | — | Required | Required |
+| `POST /auth/mfa/setup`, `POST /auth/mfa/confirm`, `POST /auth/mfa/disable` | — | Required | Required |
+| `GET /users/me` | — | Required | Required |
+| `GET /.well-known/*` | — | — | — |
+| `GET /oauth/authorize`, `POST /oauth/token` | — | — | — |
+| `POST /oauth/introspect`, `POST /oauth/revoke` | — | — | — |
+| `POST /tenants`, `GET /tenants` | Required | — | — |
+| `GET /tenants/slugs` | Required | — | — |
+| `/users/*`, `/clients/*`, `/roles/*`, `/permissions/*` | Required | Required | — |
+| `/sessions/*`, `/audit-log` | Required | Required | — |
+| `GET /settings`, `PUT /settings` | — | Required | Required (admin user) |
+
+---
+
+## Admin key (`X-OVLT-Admin-Key`)
+
+The admin key is a static secret that gates all administrative endpoints — tenant management, user management, client registration, roles, permissions, sessions, and the audit log. It is set via the `OVLT_ADMIN_KEY` environment variable when starting the server.
+
+```bash
+docker run -p 3000:3000 \
+  -e OVLT_ADMIN_KEY=your-admin-key \
+  ghcr.io/shrpp/ovlt-core:latest
+```
+
+Pass the key in every request to an admin endpoint using the `X-OVLT-Admin-Key` header:
+
+```bash
+curl http://localhost:3000/tenants \
+  -H "X-OVLT-Admin-Key: your-admin-key"
+```
+
+<Note>
+  If `OVLT_ADMIN_KEY` is **not set** in the environment, all admin endpoints return `404 Not Found` — not `401 Unauthorized`. This is intentional: it prevents clients from discovering whether an admin API is present on the server at all. Set `OVLT_ADMIN_KEY` to a strong random value in production and treat it as a root credential.
+</Note>
+
+<ParamField header="X-OVLT-Admin-Key" type="string" required>
+  The value of the `OVLT_ADMIN_KEY` environment variable configured at server startup.
+</ParamField>
+
+---
+
+## Tenant scope (`X-Tenant-Slug`)
+
+ovlt is multi-tenant. Most endpoints operate within the context of a single tenant, identified by its slug. You must include the `X-Tenant-Slug` header on all tenant-scoped requests alongside whichever primary credential (admin key or Bearer token) the endpoint requires.
+
+The default tenant created on first startup uses the slug `master` (configurable via `OVLT_BOOTSTRAP_TENANT_SLUG`).
+
+```bash
+curl http://localhost:3000/users \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: master"
+```
+
+For user-facing auth endpoints, include the slug alongside the request body:
+
+```bash
+curl -X POST http://localhost:3000/auth/login \
+  -H "Content-Type: application/json" \
+  -H "X-Tenant-Slug: master" \
+  -d '{"email":"user@example.com","password":"Secret1234!"}'
+```
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  The slug of the tenant this request targets (e.g., `master`). Slugs are URL-safe lowercase strings assigned when the tenant is created.
+</ParamField>
+
+---
+
+## Bearer token (`Authorization: Bearer`)
+
+User-facing protected endpoints require a short-lived JWT access token passed as a Bearer credential. Obtain a token by logging in via `POST /auth/login` or by completing an OAuth 2.0 `authorization_code` or `client_credentials` grant via `POST /oauth/token`.
+
+Access tokens are valid for 15 minutes by default (configurable via `JWT_EXPIRATION_MINUTES`). Refresh them using `POST /auth/refresh` or the `refresh_token` grant at `POST /oauth/token`.
+
+**Obtain a token via login:**
+
+```bash
+curl -X POST http://localhost:3000/auth/login \
+  -H "Content-Type: application/json" \
+  -H "X-Tenant-Slug: master" \
+  -d '{"email":"user@example.com","password":"Secret1234!"}'
+```
+
+```json
+{
+  "access_token": "eyJ...",
+  "refresh_token": "...",
+  "token_type": "Bearer",
+  "expires_in": 900
+}
+```
+
+**Use the token on a protected endpoint:**
+
+```bash
+curl http://localhost:3000/users/me \
+  -H "Authorization: Bearer eyJ..." \
+  -H "X-Tenant-Slug: master"
+```
+
+<ParamField header="Authorization" type="string" required>
+  A Bearer JWT access token in the format `Bearer <access_token>`. Access tokens are HS256-signed JWTs (signed with `JWT_SECRET`) validated by the ovlt auth middleware. For resource server verification, use `POST /oauth/introspect`. Only OIDC id_tokens are RS256-signed and verifiable via the JWKS endpoint.
+</ParamField>
+
+<Tip>
+  For machine-to-machine (M2M) integrations, use the `client_credentials` grant at `POST /oauth/token` instead of user login. Client tokens carry `roles` claims and are verified the same way via JWKS.
+</Tip>

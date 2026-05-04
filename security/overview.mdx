@@ -1,0 +1,171 @@
+---
+title: "Security model and threat mitigations"
+description: "ovlt's layered security model: Argon2id passwords, JTI token blocklist, PostgreSQL RLS, AES-256-GCM encryption, rate limiting, and HSTS headers."
+---
+
+ovlt is designed with defence in depth: each layer of the stack enforces its own security controls independently, so a failure in one layer does not automatically compromise another. This page documents every control, its parameters, and the threat it mitigates.
+
+## Password hashing
+
+All user passwords are hashed with **Argon2id** before storage. Argon2id is a memory-hard algorithm specifically designed to resist GPU- and ASIC-based brute-force attacks.
+
+ovlt uses the [OWASP-recommended minimum parameters](https://cheatsheetseries.owasp.org/cheatsheets/Password_Storage_Cheat_Sheet.html):
+
+| Parameter | Value |
+|-----------|-------|
+| Memory | 19 MB |
+| Iterations | 2 |
+| Parallelism | 1 thread |
+
+<Note>
+Plaintext passwords are never stored or logged anywhere in ovlt. The only representation on disk is the Argon2id hash stored in the database.
+</Note>
+
+## Account lockout
+
+After **5 consecutive failed login attempts**, the account is locked for **15 minutes**. Lockout is scoped per-user per-tenant — locking a user in tenant A does not affect the same email address in tenant B.
+
+A background task runs every 6 hours and purges stale login attempt records, keeping the `login_attempts` table bounded in size.
+
+## Transport security
+
+ovlt itself terminates plain HTTP — TLS termination is expected at the reverse proxy layer (nginx, Caddy, etc.). In production mode, every HTTP response includes the following security headers:
+
+| Header | Value |
+|--------|-------|
+| `Strict-Transport-Security` | `max-age=31536000; includeSubDomains` |
+| `Content-Security-Policy` | `default-src 'self'` |
+| `X-Content-Type-Options` | `nosniff` |
+| `X-Frame-Options` | `DENY` |
+| `Referrer-Policy` | `strict-origin-when-cross-origin` |
+
+These headers are injected by the `security_headers_middleware` layer and applied to every response before it leaves the server.
+
+<Note>
+The `Strict-Transport-Security` header instructs browsers to enforce HTTPS for the domain and all subdomains for one year (31,536,000 seconds). It takes effect only when the client first connects over HTTPS.
+</Note>
+
+## Rate limiting
+
+All authentication endpoints (`/auth/*`, `/oauth/*`) are protected by a **per-IP sliding-window rate limiter**. Rate limiting is enforced before tenant resolution in the request pipeline, which means an attacker cannot probe multiple tenants in parallel to work around per-tenant limits.
+
+The request lifecycle order is:
+
+```
+HTTP request
+   │
+   ▼ security_headers_middleware  (HSTS, CSP, X-Frame-Options)
+   │
+   ▼ CORS layer
+   │
+   ▼ tenant_middleware             (reads X-Tenant-Slug, sets app.tenant_id)
+   │
+   ▼ rate_limit_middleware         (per-IP sliding window)
+   │
+   ▼ auth_middleware               (validates Bearer token, extracts claims)
+   │
+   ▼ handler
+```
+
+## Admin API protection
+
+All admin endpoints require the `X-OVLT-Admin-Key` request header. The value must match the `OVLT_ADMIN_KEY` environment variable.
+
+<Warning>
+If `OVLT_ADMIN_KEY` is not configured, admin endpoints return `404 Not Found` — **not** `401 Unauthorized`. This prevents an attacker from enumerating whether an admin API exists at all. The admin key is never included in JWT claims or API responses.
+</Warning>
+
+## Token security
+
+ovlt uses two complementary token types with distinct security properties:
+
+**Access tokens** are HS256-signed JWTs (signed with `JWT_SECRET`) with a default lifetime of 15 minutes. Every token includes a `jti` (JWT ID) claim that is tracked in the database. Replayed or revoked tokens are rejected at the introspection endpoint before the `jti` entry expires. Token revocation propagates immediately via the JTI blocklist. OIDC **id_tokens** are separately RS256-signed and verifiable via the JWKS endpoint.
+
+**Refresh tokens** are long-lived (30 days by default), opaque random values. They are never stored in plaintext — ovlt stores only the **SHA-256 hash** of each refresh token in the database. On every use, the old refresh token is invalidated and a new one is issued (rotation on use). Revocation via the revocation endpoint propagates immediately.
+
+<Note>
+Because refresh tokens are stored as SHA-256 hashes, a database breach does not expose the raw token values. Combined with rotation on use, any stolen hash cannot be turned back into a valid token.
+</Note>
+
+## Encryption at rest
+
+ovlt uses **AES-256-GCM double-envelope encryption** for all sensitive fields (TOTP secrets, token seeds). The key hierarchy is:
+
+```
+MASTER_ENCRYPTION_KEY  (env var, never stored in DB)
+   │ derives
+   ▼
+wrapped_tenant_key  (stored in tenants table, encrypted with MASTER_ENCRYPTION_KEY)
+   │ unwraps
+   ▼
+tenant_data_key  (in-memory only during the request lifetime)
+   │ encrypts
+   ▼
+per-field ciphertext  (stored in DB)
+
+TENANT_WRAP_KEY  (env var — wraps tenant keys at a second envelope layer)
+```
+
+Each tenant has its own unique data key. Tenant data keys are stored encrypted (wrapped with `MASTER_ENCRYPTION_KEY`). The plaintext data key exists only in memory for the duration of a single request.
+
+<Warning>
+Losing `MASTER_ENCRYPTION_KEY` or `TENANT_WRAP_KEY` makes all encrypted fields permanently unrecoverable. Save both keys outside the database immediately after first run.
+</Warning>
+
+## Multi-tenant isolation
+
+PostgreSQL Row-Level Security (RLS) enforces tenant boundaries at the database layer — not just in application code. ovlt runs as the `ovlt_rls` role (not a superuser). On every request, the handler sets:
+
+```sql
+SET LOCAL app.tenant_id = '<uuid>'
+```
+
+Every data table has an RLS policy:
+
+```sql
+USING (tenant_id = current_setting('app.tenant_id')::uuid)
+```
+
+`FORCE ROW LEVEL SECURITY` prevents table owners from bypassing the policy. The practical consequence is that a query running in the wrong tenant context returns zero rows, not a `403 Forbidden` — there is no application-layer code path to bypass.
+
+<Note>
+Even a SQL injection that successfully executes within the application's DB session cannot read data from another tenant. The RLS policy at the database layer blocks cross-tenant reads regardless of how the query was constructed.
+</Note>
+
+## CORS
+
+Wildcard `*` is permitted as the `CORS_ALLOWED_ORIGINS` value only in development mode. In production, `CORS_ALLOWED_ORIGINS` must be set to an explicit comma-separated list of allowed origins.
+
+<Warning>
+Setting `ENVIRONMENT=production` with `CORS_ALLOWED_ORIGINS=*` causes **startup failure**. ovlt will refuse to start rather than serve a production instance with an open CORS policy.
+</Warning>
+
+## Supply chain security
+
+ovlt's CI pipeline runs the following checks on every push to `main`:
+
+<CardGroup cols={3}>
+  <Card title="SBOM" icon="file-lines">
+    Software Bill of Materials generated with **Syft** in SPDX format. Attached to every GitHub Release.
+  </Card>
+  <Card title="CVE scan" icon="shield-halved">
+    Container image scanned for vulnerabilities with **Grype** on every main push. Critical CVEs fail the build.
+  </Card>
+  <Card title="SARIF upload" icon="chart-bar">
+    Grype results uploaded as SARIF to the **GitHub Security tab** for triage and tracking.
+  </Card>
+</CardGroup>
+
+## Threat model
+
+| Threat | Mitigation |
+|--------|-----------|
+| Brute-force passwords | Argon2id + account lockout |
+| Token replay | JTI blocklist, short expiry |
+| Stolen refresh token | Rotation on use, revocation endpoint |
+| Cross-tenant data access | PostgreSQL RLS at DB layer |
+| Plaintext secrets at rest | AES-256-GCM double-envelope |
+| Lost encryption keys | Auto-generated + printed on first run; must be saved |
+| Admin API exposure | Key-gated; 404 if unconfigured |
+| Clickjacking | `X-Frame-Options: DENY` |
+| Supply chain | SBOM + Grype scan on every release |

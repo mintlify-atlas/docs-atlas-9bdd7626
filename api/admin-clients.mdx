@@ -1,0 +1,188 @@
+---
+title: "Admin API — OAuth2 client management"
+description: "Create, list, update, and deactivate OAuth2 clients within a tenant. Covers authorization_code and client_credentials grant types for M2M."
+---
+
+OAuth2 clients represent applications that authenticate through ovlt. Each client belongs to a single tenant and is configured with a set of grant types that determine how it obtains tokens. Interactive web apps use `authorization_code` with PKCE; machine-to-machine services use `client_credentials`. All endpoints require `X-OVLT-Admin-Key` and `X-Tenant-Slug`.
+
+---
+
+## POST /clients
+
+Creates a new OAuth2 client. The server auto-generates a `client_id` and `client_secret`.
+
+<Warning>
+  The `client_secret` is returned only in the response to this request. It is not stored in retrievable form and cannot be viewed again. Save it securely before the response is discarded.
+</Warning>
+
+### Request headers
+
+<ParamField header="X-OVLT-Admin-Key" type="string" required>
+  Server admin key.
+</ParamField>
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant in which to create the client.
+</ParamField>
+
+### Request body
+
+<ParamField body="name" type="string" required>
+  Human-readable display name for the client (e.g. `"My Web App"`).
+</ParamField>
+
+<ParamField body="grant_types" type="string[]" required>
+  One or both of `authorization_code` and `client_credentials`. Use `client_credentials` alone for M2M services.
+</ParamField>
+
+<ParamField body="redirect_uris" type="string[]">
+  Allowed redirect URIs. Required when `authorization_code` is included in `grant_types`.
+</ParamField>
+
+<ParamField body="scopes" type="string">
+  Space-separated list of allowed scopes (e.g. `"openid email profile"`).
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/clients \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "My Web App",
+    "grant_types": ["authorization_code"],
+    "redirect_uris": ["https://app.example.com/callback"],
+    "scopes": "openid email profile"
+  }'
+```
+
+To create an M2M client using the `client_credentials` grant:
+
+```bash
+curl -X POST http://localhost:3000/clients \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "my-service",
+    "grant_types": ["client_credentials"]
+  }'
+```
+
+### Response
+
+```json
+{
+  "id": "550e8400-e29b-41d4-a716-446655440000",
+  "name": "my-service",
+  "client_id": "c_a1b2c3d4e5f6",
+  "client_secret": "cs_XXXXXXXXXXXXXXXXXXXX",
+  "grant_types": ["client_credentials"],
+  "redirect_uris": [],
+  "scopes": ""
+}
+```
+
+<ResponseField name="id" type="string" required>
+  Internal UUID for the client record.
+</ResponseField>
+
+<ResponseField name="client_id" type="string" required>
+  Public identifier used in OAuth2 flows.
+</ResponseField>
+
+<ResponseField name="client_secret" type="string" required>
+  Secret credential used with `client_id`. Shown once — save immediately.
+</ResponseField>
+
+<ResponseField name="grant_types" type="string[]" required>
+  Configured grant types for the client.
+</ResponseField>
+
+<ResponseField name="redirect_uris" type="string[]" required>
+  Allowed redirect URIs for the authorization code flow.
+</ResponseField>
+
+<ResponseField name="scopes" type="string" required>
+  Space-separated allowed scopes.
+</ResponseField>
+
+<Note>
+  M2M clients that use `client_credentials` do not need `redirect_uris`. Roles assigned to M2M clients are embedded in their access tokens. See [roles and permissions](/api/admin-roles-permissions) for how to assign roles to clients.
+</Note>
+
+---
+
+## GET /clients
+
+Lists all OAuth2 clients in the tenant. Client secrets are not returned in list responses.
+
+```bash
+curl http://localhost:3000/clients \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+### Response
+
+```json
+[
+  {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "name": "my-service",
+    "client_id": "c_a1b2c3d4e5f6",
+    "grant_types": ["client_credentials"],
+    "redirect_uris": [],
+    "scopes": ""
+  }
+]
+```
+
+---
+
+## PUT /clients/:id
+
+Updates a client's configuration. Provide only the fields you want to change.
+
+### Request body
+
+<ParamField body="name" type="string">
+  New display name for the client.
+</ParamField>
+
+<ParamField body="grant_types" type="string[]">
+  Updated grant types.
+</ParamField>
+
+<ParamField body="redirect_uris" type="string[]">
+  Updated list of allowed redirect URIs.
+</ParamField>
+
+<ParamField body="scopes" type="string">
+  Updated space-separated allowed scopes.
+</ParamField>
+
+```bash
+curl -X PUT http://localhost:3000/clients/550e8400-e29b-41d4-a716-446655440000 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "redirect_uris": [
+      "https://app.example.com/callback",
+      "https://app.example.com/auth/callback"
+    ]
+  }'
+```
+
+---
+
+## DELETE /clients/:id
+
+Deactivates a client, preventing it from obtaining new tokens. Existing tokens issued to this client will continue to be accepted until they expire.
+
+```bash
+curl -X DELETE http://localhost:3000/clients/550e8400-e29b-41d4-a716-446655440000 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```

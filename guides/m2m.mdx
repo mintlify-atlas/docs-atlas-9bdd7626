@@ -1,0 +1,143 @@
+---
+title: "Machine-to-machine authentication"
+description: "Use the OAuth 2.0 client credentials grant in ovlt to authenticate services and daemons without user interaction. Includes token verification with JWKS."
+---
+
+Machine-to-machine (M2M) authentication lets a service or daemon obtain an access token directly using its own credentials — no user login flow involved. ovlt implements the OAuth 2.0 `client_credentials` grant for this purpose. The resulting JWT embeds any roles assigned to the client, enabling downstream services to perform RBAC checks without additional lookups.
+
+## Flow overview
+
+```
+Service                     OVLT
+  │                           │
+  │ POST /oauth/token          │
+  │ client_credentials grant  │
+  │ ─────────────────────────>│
+  │                           │ load client + roles from DB
+  │      access_token (JWT)   │
+  │ <─────────────────────────│
+  │                           │
+  │ call downstream API       │
+  │ Authorization: Bearer ... │
+  │ ─────────────────────────>│ (verify signature via JWKS)
+```
+
+<Steps>
+  <Step title="Create an M2M client">
+    Create an OAuth2 client with the `client_credentials` grant type. Do not include `authorization_code` — M2M clients should only use one grant type.
+
+    Via the Admin TUI: open the **Clients** tab, press `n`, and set **Grant Types** to `client_credentials`.
+
+    Via API:
+
+    ```bash
+    curl -X POST http://localhost:3000/clients \
+      -H "X-OVLT-Admin-Key: your-admin-key" \
+      -H "X-Tenant-Slug: master" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "name": "my-service",
+        "grant_types": ["client_credentials"]
+      }'
+    ```
+
+    The response includes `client_id` and `client_secret`.
+
+    <Warning>
+    The `client_secret` is shown only once in the response. Save it immediately — it cannot be retrieved again.
+    </Warning>
+  </Step>
+
+  <Step title="Assign roles (optional)">
+    Roles assigned to the client are embedded in the `roles` claim of the issued JWT, enabling RBAC in downstream services. Skip this step if your service doesn't need role-based access control.
+
+    Via the Admin TUI: select the client on the **Clients** tab and press `r`.
+
+    Via API:
+
+    ```bash
+    # List available roles first
+    curl http://localhost:3000/roles \
+      -H "X-OVLT-Admin-Key: your-admin-key" \
+      -H "X-Tenant-Slug: master"
+
+    # Assign a role to the client
+    curl -X POST http://localhost:3000/clients/<client_id>/roles \
+      -H "X-OVLT-Admin-Key: your-admin-key" \
+      -H "X-Tenant-Slug: master" \
+      -H "Content-Type: application/json" \
+      -d '{"role_id": "<role_uuid>"}'
+    ```
+  </Step>
+
+  <Step title="Request an access token">
+    Exchange your client credentials for a JWT access token using the `client_credentials` grant:
+
+    ```bash
+    curl -X POST http://localhost:3000/oauth/token \
+      -H "X-Tenant-Slug: master" \
+      -d "grant_type=client_credentials" \
+      -d "client_id=<client_id>" \
+      -d "client_secret=<client_secret>"
+    ```
+
+    Response:
+
+    ```json
+    {
+      "access_token": "eyJ...",
+      "token_type": "Bearer",
+      "expires_in": 900
+    }
+    ```
+
+    The token is valid for 15 minutes by default (configurable via `JWT_EXPIRATION_MINUTES`).
+  </Step>
+
+  <Step title="Inspect the token payload">
+    The access token is a signed JWT. You can decode the payload for debugging (this does not verify the signature):
+
+    ```bash
+    # Decode payload — for debugging only, not for production verification
+    echo "eyJ..." | cut -d. -f2 | base64 -d 2>/dev/null | jq
+    ```
+
+    Example decoded payload:
+
+    ```json
+    {
+      "sub": "<client_id>",
+      "iss": "http://localhost:3000",
+      "aud": "ovlt",
+      "exp": 1714300000,
+      "iat": 1714299100,
+      "jti": "<uuid>",
+      "client_id": "<client_id>",
+      "tenant_id": "<uuid>",
+      "roles": ["admin", "data-reader"]
+    }
+    ```
+
+    <Note>
+    The `roles` claim is omitted from the token if no roles have been assigned to the client.
+    </Note>
+  </Step>
+
+  <Step title="Verify the token in your service">
+    M2M access tokens are HS256-signed with `JWT_SECRET`. The recommended approach for resource servers is to call the introspection endpoint to validate the token and retrieve its claims server-side.
+
+    **Introspection endpoint (recommended):**
+
+    ```bash
+    curl -X POST http://localhost:3000/oauth/introspect \
+      -H "X-OVLT-Admin-Key: your-admin-key" \
+      -d "token=<access_token>"
+    ```
+
+    A valid token returns `"active": true` along with the token claims including `roles`.
+
+    **Alternatively**, if your service has access to `JWT_SECRET`, you can verify the HS256 signature locally using any standard JWT library. Check that `active` is true and the `roles` claim contains the expected values.
+
+    Replace `http://localhost:3000` with your `OVLT_ISSUER` value in production.
+  </Step>
+</Steps>

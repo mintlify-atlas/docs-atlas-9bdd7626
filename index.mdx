@@ -1,133 +1,97 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
-icon: 'star'
+title: "ovlt: Lightweight OIDC Server in Rust"
+description: "ovlt is a self-hosted OIDC authorization server running in under 20 MB RAM. Authorization Code + PKCE, multi-tenant RLS, zero-knowledge encryption."
 ---
 
-## Setting up
+ovlt is a self-hosted OIDC authorization server built with Rust and Axum. It handles Authorization Code + PKCE flows, machine-to-machine `client_credentials` grants, multi-tenant isolation via PostgreSQL Row-Level Security, and AES-256-GCM zero-knowledge encryption — all in a single binary that idles at roughly 20 MB of RAM.
 
-Get your documentation site up and running in minutes.
+<Warning>
+  ovlt is currently in **alpha**. APIs and configuration may change without notice. Do not use in production until a stable release is announced.
+</Warning>
 
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick start" icon="rocket" href="/quickstart">
+    Run ovlt with Docker and connect in under five minutes.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Configuration" icon="sliders" href="/configuration">
+    All environment variables and production settings explained.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Admin TUI" icon="terminal" href="/guides/admin-tui">
+    Manage tenants, users, clients, and roles from a terminal UI.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api/overview">
+    Full HTTP API — auth endpoints, OIDC, and admin operations.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## Why ovlt?
 
-Everything you need to create world-class documentation.
+Keycloak needs a JVM and 512 MB of RAM. Authentik needs Redis and 735 MB. ovlt runs on the same $6 VPS your application already lives on — no sidecars, no external cache, no Java startup lag.
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+| | ovlt | Keycloak | Authentik |
+|---|---|---|---|
+| RAM at idle | **~20 MB** | ~512 MB | ~735 MB |
+| Startup time | **&lt;1 s** | 30–60 s | ~10 s |
+| Zero-knowledge enc. | ✅ | ❌ | ❌ |
+| No external deps | ✅ | ❌ | ❌ (Redis) |
 
-## Make your content agent ready
+## Key features
 
-Make your docs work for humans and AI agents alike.
+<CardGroup cols={2}>
+  <Card title="OIDC authorization server" icon="lock">
+    Authorization Code + PKCE, client credentials (M2M), RS256 id_tokens, JWKS endpoint, and OIDC discovery.
+  </Card>
+  <Card title="Multi-tenant by default" icon="building">
+    PostgreSQL Row-Level Security enforces tenant isolation at the database layer — not just in application code.
+  </Card>
+  <Card title="Zero-knowledge encryption" icon="key">
+    AES-256-GCM double-envelope encryption via [hefesto](https://crates.io/crates/hefesto). The server never stores plaintext credentials.
+  </Card>
+  <Card title="MFA & social login" icon="shield-check">
+    TOTP-based MFA compatible with Google Authenticator and Authy. Social login via Google and GitHub.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Prompt component"
-    icon="robot"
-    href="/agent-ready/prompt"
-  >
-    Embed shareable AI prompts readers can copy or open in Cursor.
-  </Card>
-  <Card
-    title="Visibility"
-    icon="eye"
-    href="/agent-ready/visibility"
-  >
-    Show different content to humans and agents reading your docs.
-  </Card>
-  <Card
-    title="Contextual menu"
-    icon="bolt"
-    href="/agent-ready/contextual"
-  >
-    Give readers one-click access to Claude, ChatGPT, Cursor, and more.
-  </Card>
-  <Card
-    title="AI coding tools"
-    icon="wand-magic-sparkles"
-    href="/ai-tools/claude-code"
-  >
-    Set up Claude Code, Cursor, or Windsurf with Mintlify's skill.
-  </Card>
-</Columns>
+## Get started
 
-## Need inspiration?
+<Steps>
+  <Step title="Run the server">
+    Pull the Docker image and start ovlt with a PostgreSQL database. Secrets are auto-generated on first run.
+    ```bash
+    docker run -p 3000:3000 \
+      -e OVLT_ADMIN_KEY=your-admin-key \
+      -e OVLT_BOOTSTRAP_ADMIN_EMAIL=admin@example.com \
+      -e OVLT_BOOTSTRAP_ADMIN_PASSWORD=Admin1234! \
+      ghcr.io/shrpp/ovlt-core:latest
+    ```
+  </Step>
+  <Step title="Save the generated secrets">
+    On first run, ovlt prints `JWT_SECRET`, `MASTER_ENCRYPTION_KEY`, and `TENANT_WRAP_KEY` to stderr. Save them immediately and pin them as environment variables — losing them makes all encrypted data unrecoverable.
+  </Step>
+  <Step title="Connect the Admin TUI">
+    Download the `ovlt` binary for your platform and connect it to your running server.
+    ```bash
+    ovlt --url http://localhost:3000
+    ```
+  </Step>
+  <Step title="Create tenants and register clients">
+    Use the TUI or the Admin API to create tenants, register OAuth2 clients, and manage users. Then integrate with the OIDC discovery endpoint in your application.
+  </Step>
+</Steps>
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+## Explore the docs
+
+<CardGroup cols={2}>
+  <Card title="Architecture" icon="sitemap" href="/concepts/architecture">
+    How ovlt's request pipeline, multi-tenancy, and token model fit together.
+  </Card>
+  <Card title="M2M / Client credentials" icon="server" href="/guides/m2m">
+    Authenticate services without user interaction using the client credentials grant.
+  </Card>
+  <Card title="Security model" icon="shield" href="/security/overview">
+    Threat model, encryption design, and transport security.
+  </Card>
+  <Card title="Production deployment" icon="cloud" href="/guides/production-deployment">
+    Harden ovlt for production with TLS, CORS, and pinned secrets.
+  </Card>
+</CardGroup>

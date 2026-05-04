@@ -1,0 +1,203 @@
+---
+title: "Admin API — sessions and audit log"
+description: "List and revoke active user sessions with GET and DELETE /sessions. Query the immutable audit log with GET /audit-log for authentication event history."
+---
+
+This page covers session management, audit log access, tenant settings, and identity provider configuration. Sessions and audit log both operate at the tenant level and require `X-OVLT-Admin-Key` and `X-Tenant-Slug`. The settings endpoint is different: it requires a Bearer token from an authenticated admin user rather than the admin key.
+
+---
+
+## Sessions
+
+### GET /sessions
+
+Lists all active sessions for the tenant. Each session represents a logged-in user with a valid refresh token.
+
+### Request headers
+
+<ParamField header="X-OVLT-Admin-Key" type="string" required>
+  Server admin key.
+</ParamField>
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant to query.
+</ParamField>
+
+```bash
+curl http://localhost:3000/sessions \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+### Response
+
+```json
+[
+  {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "user_id": "661f9511-f30c-52e5-b827-557766551111",
+    "created_at": "2024-04-28T10:00:00Z",
+    "last_used_at": "2024-04-28T11:30:00Z"
+  }
+]
+```
+
+<ResponseField name="id" type="string" required>
+  Session UUID. Use this to revoke the session.
+</ResponseField>
+
+<ResponseField name="user_id" type="string" required>
+  UUID of the user who owns this session.
+</ResponseField>
+
+<ResponseField name="created_at" type="string" required>
+  ISO 8601 timestamp when the session was created.
+</ResponseField>
+
+<ResponseField name="last_used_at" type="string" required>
+  ISO 8601 timestamp of the most recent token refresh.
+</ResponseField>
+
+---
+
+### DELETE /sessions/:id
+
+Revokes a session immediately. The associated refresh token is invalidated. The user's existing access tokens remain valid until they expire.
+
+```bash
+curl -X DELETE http://localhost:3000/sessions/550e8400-e29b-41d4-a716-446655440000 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+## Audit log
+
+### GET /audit-log
+
+Returns a paginated list of authentication events for the tenant. For a detailed reference on event types, response structure, and use cases, see the [audit log reference](/api/admin-audit).
+
+<ParamField query="page" type="number" default="1">
+  Page number (1-indexed).
+</ParamField>
+
+<ParamField query="per_page" type="number" default="50">
+  Number of events per page.
+</ParamField>
+
+```bash
+curl "http://localhost:3000/audit-log?page=1&per_page=50" \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+## Settings
+
+The settings endpoints use Bearer token authentication from an authenticated admin user, not the `X-OVLT-Admin-Key` header. You still need `X-Tenant-Slug`.
+
+<Warning>
+  `GET /settings` and `PUT /settings` require `Authorization: Bearer <access_token>` from an admin user, not the `X-OVLT-Admin-Key` header. Use `POST /auth/login` to obtain a token first.
+</Warning>
+
+### GET /settings
+
+Returns the current configuration for the tenant.
+
+```bash
+curl http://localhost:3000/settings \
+  -H "Authorization: Bearer eyJ..." \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+### PUT /settings
+
+Updates tenant configuration.
+
+```bash
+curl -X PUT http://localhost:3000/settings \
+  -H "Authorization: Bearer eyJ..." \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "require_email_verification": true
+  }'
+```
+
+---
+
+## Identity providers
+
+Social identity providers (Google, GitHub, and others) can be configured per tenant. These endpoints require `X-OVLT-Admin-Key` and `X-Tenant-Slug`.
+
+### GET /identity-providers
+
+Lists the configured social identity providers for the tenant.
+
+```bash
+curl http://localhost:3000/identity-providers \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+### POST /identity-providers
+
+Configures a new identity provider for the tenant.
+
+<ParamField body="provider" type="string" required>
+  Provider name (e.g. `"google"`, `"github"`).
+</ParamField>
+
+<ParamField body="client_id" type="string" required>
+  OAuth2 client ID from the provider's developer console.
+</ParamField>
+
+<ParamField body="client_secret" type="string" required>
+  OAuth2 client secret from the provider's developer console.
+</ParamField>
+
+```bash
+curl -X POST http://localhost:3000/identity-providers \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "provider": "google",
+    "client_id": "123456789-abc.apps.googleusercontent.com",
+    "client_secret": "GOCSPX-..."
+  }'
+```
+
+---
+
+### PUT /identity-providers/:id
+
+Updates an existing identity provider configuration.
+
+```bash
+curl -X PUT http://localhost:3000/identity-providers/550e8400-e29b-41d4-a716-446655440000 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "client_secret": "GOCSPX-new-secret"
+  }'
+```
+
+---
+
+### DELETE /identity-providers/:id
+
+Removes a social identity provider. Users who signed in exclusively via this provider will no longer be able to log in through it.
+
+```bash
+curl -X DELETE http://localhost:3000/identity-providers/550e8400-e29b-41d4-a716-446655440000 \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```

@@ -1,0 +1,142 @@
+---
+title: "Audit log — authentication event history"
+description: "Query the ovlt audit log with GET /audit-log. Every auth event is recorded: logins, logouts, MFA events, token issuance, and failures — with IP and timestamp."
+---
+
+The ovlt audit log is an append-only record of every authentication event that occurs within a tenant. It answers the questions: who authenticated, what action did they take, when did it happen, and from which IP address? The log is immutable — events are never modified or deleted — making it suitable for compliance, security monitoring, and incident investigation.
+
+<Note>
+  The admin TUI surfaces the audit log in its **Audit Log** tab, providing a real-time read-only view of events for the selected tenant. For automated access or long-term export, use the API endpoint documented here.
+</Note>
+
+---
+
+## What is recorded
+
+Every significant authentication event generates an audit entry. Recorded event types include:
+
+- **Logins** — successful and failed login attempts via email/password
+- **Logouts** — explicit logout events
+- **MFA events** — MFA setup, confirmation, challenge success, challenge failure, and disabling
+- **Token issuance** — access tokens and refresh tokens issued via OAuth2 flows
+- **Password events** — password reset requests and completions
+- **Email verification** — OTP verify attempts
+- **Lockout events** — account lockout after repeated failed attempts
+- **Social login** — sign-in via configured identity providers
+
+Each event includes who triggered it, what happened, when it occurred, and the originating IP address.
+
+---
+
+## GET /audit-log
+
+Returns a paginated list of authentication events for the tenant, ordered with the most recent events first.
+
+### Request headers
+
+<ParamField header="X-OVLT-Admin-Key" type="string" required>
+  Server admin key set via the `OVLT_ADMIN_KEY` environment variable.
+</ParamField>
+
+<ParamField header="X-Tenant-Slug" type="string" required>
+  Slug of the tenant whose audit log to query.
+</ParamField>
+
+### Query parameters
+
+<ParamField query="page" type="number" default="1">
+  Page number to retrieve, 1-indexed.
+</ParamField>
+
+<ParamField query="per_page" type="number" default="50">
+  Number of events to return per page. Keep this value reasonable to limit response size.
+</ParamField>
+
+```bash
+curl "http://localhost:3000/audit-log?page=1&per_page=50" \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+---
+
+## Response structure
+
+The response is an array of event objects. Each object describes one authentication event.
+
+```json
+[
+  {
+    "id": "550e8400-e29b-41d4-a716-446655440000",
+    "event_type": "login_success",
+    "user_id": "661f9511-f30c-52e5-b827-557766551111",
+    "email": "alice@example.com",
+    "ip_address": "203.0.113.42",
+    "created_at": "2024-04-28T11:30:00Z"
+  },
+  {
+    "id": "772g0622-g41d-63f6-c938-668877662222",
+    "event_type": "login_failure",
+    "user_id": null,
+    "email": "unknown@example.com",
+    "ip_address": "203.0.113.99",
+    "created_at": "2024-04-28T11:28:45Z"
+  }
+]
+```
+
+<ResponseField name="id" type="string" required>
+  UUID of the audit event.
+</ResponseField>
+
+<ResponseField name="event_type" type="string" required>
+  Type of authentication event (e.g. `login_success`, `login_failure`, `mfa_enabled`, `token_issued`, `logout`, `password_reset`).
+</ResponseField>
+
+<ResponseField name="user_id" type="string">
+  UUID of the user involved. May be `null` for failed login attempts where the user could not be identified.
+</ResponseField>
+
+<ResponseField name="email" type="string">
+  Email address associated with the event. Present even when the user does not exist.
+</ResponseField>
+
+<ResponseField name="ip_address" type="string" required>
+  IP address from which the request originated.
+</ResponseField>
+
+<ResponseField name="created_at" type="string" required>
+  ISO 8601 timestamp of when the event was recorded.
+</ResponseField>
+
+---
+
+## Pagination
+
+Use `page` and `per_page` to step through large logs. To retrieve events in batches starting from the oldest:
+
+```bash
+# Page 1 — most recent 50 events
+curl "http://localhost:3000/audit-log?page=1&per_page=50" \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+
+# Page 2 — next 50 events
+curl "http://localhost:3000/audit-log?page=2&per_page=50" \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: acme"
+```
+
+<Tip>
+  To export the full audit log, iterate pages until you receive an empty array. An empty `[]` response indicates you have reached the end of the log.
+</Tip>
+
+---
+
+## Immutability
+
+The audit log is append-only. There is no API endpoint to delete or modify audit events. This design ensures the log can be trusted as an accurate historical record for security audits and compliance reviews.
+
+<Warning>
+  Do not rely solely on the ovlt audit log for long-term compliance storage. Export events periodically to an external system (e.g. a SIEM or object storage) to ensure retention beyond any server migration or data loss scenario.
+</Warning>

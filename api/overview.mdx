@@ -1,0 +1,101 @@
+---
+title: "REST API endpoints for ovlt"
+description: "Overview of ovlt's HTTP API: base URL, content types, authentication modes, error response format, status codes, and the GET /health endpoint."
+---
+
+ovlt exposes a single HTTP API served on port 3000 by default. Every auth flow, admin operation, and OIDC/OAuth 2.0 exchange goes through this API. The sections below describe the base URL, content types, error shape, and the health check endpoint that confirms the server is running.
+
+## Base URL
+
+The base URL is `http://localhost:3000` in local development. In production, set the `OVLT_ISSUER` environment variable to your public-facing HTTPS URL — this value is also used as the `iss` claim in id_tokens and in the OIDC discovery document.
+
+```bash
+# Local development (default)
+http://localhost:3000
+
+# Production — set OVLT_ISSUER to match
+https://auth.example.com
+```
+
+<Info>
+  The `OVLT_ISSUER` value must exactly match the `iss` claim your clients expect. Changing it after tokens have been issued will invalidate existing tokens.
+</Info>
+
+## Request format
+
+Most endpoints accept and return JSON. The OAuth 2.0 token endpoint (`POST /oauth/token`) follows the OAuth spec and requires form-encoded bodies.
+
+| Endpoint group | Request `Content-Type` |
+|---|---|
+| Auth endpoints (`/auth/*`) | `application/json` |
+| Admin endpoints (`/tenants`, `/users`, `/clients`, etc.) | `application/json` |
+| OAuth token endpoint (`POST /oauth/token`) | `application/x-www-form-urlencoded` |
+| OAuth introspect / revoke | `application/x-www-form-urlencoded` |
+
+## Authentication modes
+
+Three authentication mechanisms are used across the API. Most requests require at least one; some require a combination. See the [Authentication](/api/authentication) page for full details.
+
+| Mechanism | Header | Used on |
+|---|---|---|
+| Admin key | `X-OVLT-Admin-Key: <key>` | All admin endpoints |
+| Tenant scope | `X-Tenant-Slug: <slug>` | All tenant-scoped endpoints |
+| Bearer token | `Authorization: Bearer <token>` | User-facing protected endpoints |
+
+## Error responses
+
+All errors return a JSON body with a human-readable `error` field alongside the appropriate HTTP status code.
+
+```json
+{
+  "error": "tenant not found"
+}
+```
+
+| Status code | Meaning |
+|---|---|
+| `400 Bad Request` | Missing or invalid request parameters |
+| `401 Unauthorized` | Invalid or expired Bearer token |
+| `403 Forbidden` | Valid credentials but insufficient permissions |
+| `404 Not Found` | Resource not found, or admin key not configured (see [Authentication](/api/authentication)) |
+| `409 Conflict` | Resource already exists (e.g., duplicate email or slug) |
+| `429 Too Many Requests` | Per-IP rate limit exceeded |
+| `500 Internal Server Error` | Unexpected server-side failure |
+
+<Warning>
+  ovlt returns `404` — not `401` — when `OVLT_ADMIN_KEY` is not configured in the environment. This prevents information leakage about whether an admin API exists. See the [Authentication](/api/authentication) page for details.
+</Warning>
+
+## GET /health
+
+The health check endpoint returns the server status and current version. It requires no authentication and is safe to poll from load balancers and uptime monitors.
+
+```bash
+curl http://localhost:3000/health
+```
+
+```json
+{"status":"ok","version":"0.1.0"}
+```
+
+<ResponseField name="status" type="string" required>
+  Always `"ok"` when the server is running.
+</ResponseField>
+
+<ResponseField name="version" type="string" required>
+  The running ovlt version string (e.g., `"0.1.0"`).
+</ResponseField>
+
+## Explore the API
+
+<CardGroup cols={3}>
+  <Card title="Authentication" icon="key" href="/api/authentication">
+    Admin key, tenant scope, and Bearer token mechanics — with curl examples.
+  </Card>
+  <Card title="Auth & OIDC" icon="lock" href="/api/auth">
+    Register, login, MFA, password reset, social login, and OAuth 2.0 flows.
+  </Card>
+  <Card title="Admin endpoints" icon="shield" href="/api/admin-tenants">
+    Manage tenants, users, clients, roles, permissions, sessions, and audit log.
+  </Card>
+</CardGroup>

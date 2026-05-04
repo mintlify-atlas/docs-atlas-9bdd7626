@@ -1,0 +1,142 @@
+{
+  "projectType": "infrastructure",
+  "projectName": "ovlt",
+  "projectDescription": "A lightweight, self-hosted OIDC authorization server written in Rust, featuring Authorization Code + PKCE, multi-tenant PostgreSQL RLS isolation, AES-256-GCM zero-knowledge encryption, and a terminal UI — all in under 20 MB RAM.",
+  "theme": "aspen",
+  "primaryColor": "#00d4ff",
+  "lightColor": null,
+  "darkColor": null,
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "configuration"
+            ]
+          },
+          {
+            "group": "Core Concepts",
+            "pages": [
+              "concepts/architecture",
+              "concepts/multi-tenancy",
+              "concepts/encryption",
+              "concepts/tokens"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/admin-tui",
+              "guides/m2m",
+              "guides/mfa",
+              "guides/social-login",
+              "guides/production-deployment"
+            ]
+          },
+          {
+            "group": "Security",
+            "pages": [
+              "security/overview",
+              "security/hardening"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Overview",
+            "pages": [
+              "api/overview",
+              "api/authentication"
+            ]
+          },
+          {
+            "group": "Auth & OIDC",
+            "pages": [
+              "api/auth",
+              "api/oauth",
+              "api/well-known"
+            ]
+          },
+          {
+            "group": "Admin",
+            "pages": [
+              "api/admin-tenants",
+              "api/admin-users",
+              "api/admin-clients",
+              "api/admin-roles-permissions",
+              "api/admin-sessions",
+              "api/admin-audit"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "OIDC Authorization Server with Authorization Code + PKCE and client_credentials (M2M) grants",
+    "Multi-tenant architecture enforced via PostgreSQL Row-Level Security",
+    "Zero-knowledge AES-256-GCM double-envelope encryption for sensitive fields",
+    "RS256-signed id_tokens with JWKS endpoint",
+    "TOTP-based MFA compatible with standard authenticator apps",
+    "Social login via Google and GitHub OAuth2",
+    "Per-IP rate limiting, account lockout, and rotating refresh tokens",
+    "Terminal UI (TUI) for managing tenants, users, clients, roles, and permissions",
+    "Immutable audit log for every authentication event",
+    "~20 MB RAM footprint — runs on a $6 VPS"
+  ],
+  "publicApiSurface": [
+    "GET /health",
+    "GET /.well-known/openid-configuration",
+    "GET /.well-known/jwks.json",
+    "POST /auth/register",
+    "POST /auth/login",
+    "POST /auth/refresh",
+    "POST /auth/logout",
+    "POST /auth/revoke",
+    "POST /auth/forgot-password",
+    "POST /auth/reset-password",
+    "POST /auth/verify-otp",
+    "POST /auth/mfa/setup",
+    "POST /auth/mfa/confirm",
+    "POST /auth/mfa/challenge",
+    "POST /auth/mfa/disable",
+    "GET /auth/google",
+    "GET /auth/github",
+    "GET /oauth/authorize",
+    "POST /oauth/token",
+    "POST /oauth/introspect",
+    "POST /oauth/revoke",
+    "GET /users/me",
+    "POST /tenants",
+    "GET /tenants",
+    "POST /clients",
+    "GET /clients",
+    "PUT /clients/:id",
+    "DELETE /clients/:id",
+    "GET /users",
+    "POST /users",
+    "GET /users/:id",
+    "PUT /users/:id",
+    "DELETE /users/:id",
+    "DELETE /users/:id/mfa",
+    "GET /roles",
+    "POST /roles",
+    "GET /permissions",
+    "POST /permissions",
+    "GET /sessions",
+    "DELETE /sessions/:id",
+    "GET /audit-log",
+    "GET /settings",
+    "PUT /settings",
+    "GET /identity-providers",
+    "POST /identity-providers"
+  ]
+}

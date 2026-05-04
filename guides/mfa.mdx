@@ -1,0 +1,105 @@
+---
+title: "Enable TOTP multi-factor authentication"
+description: "Set up, confirm, and use TOTP-based MFA in ovlt. Compatible with Google Authenticator, Authy, and 1Password. Includes admin recovery flow."
+---
+
+ovlt supports TOTP-based MFA (RFC 6238), compatible with Google Authenticator, Authy, 1Password, and any standard TOTP authenticator app. Once enabled, users must provide a 6-digit code from their app on every login in addition to their password.
+
+The TOTP secret is stored encrypted at rest using AES-256-GCM double-envelope encryption. Once MFA is confirmed, the plaintext secret is no longer retrievable — if a user loses access to their authenticator, an admin must disable MFA for them.
+
+## User flow
+
+<Steps>
+  <Step title="Initiate MFA setup">
+    Call the setup endpoint while authenticated. This generates a new TOTP secret and returns a QR code the user can scan with their authenticator app.
+
+    ```bash
+    curl -X POST http://localhost:3000/auth/mfa/setup \
+      -H "Authorization: Bearer <access_token>" \
+      -H "X-Tenant-Slug: master"
+    ```
+
+    Response:
+
+    ```json
+    {
+      "secret": "BASE32SECRET...",
+      "qr_code": "data:image/png;base64,..."
+    }
+    ```
+
+    Render the `qr_code` value as an `<img src="...">` data URI in your UI, or let the user enter the `secret` manually in their authenticator app. MFA is **not yet active** at this point — the user must confirm a valid code first.
+  </Step>
+
+  <Step title="Confirm MFA">
+    After the user scans the QR code and sees a 6-digit code in their app, confirm MFA by submitting that code:
+
+    ```bash
+    curl -X POST http://localhost:3000/auth/mfa/confirm \
+      -H "Authorization: Bearer <access_token>" \
+      -H "X-Tenant-Slug: master" \
+      -H "Content-Type: application/json" \
+      -d '{"totp_code": "123456"}'
+    ```
+
+    On success, MFA is now active on the account. The plaintext TOTP secret is no longer accessible — only the encrypted form is retained.
+
+    <Warning>
+    Once confirmed, the plaintext TOTP secret cannot be retrieved. If the user loses their authenticator device, an admin must disable MFA for them using the recovery flow below.
+    </Warning>
+  </Step>
+
+  <Step title="Log in with MFA enabled">
+    When MFA is active, a standard username/password login no longer returns tokens directly. Instead, it returns a challenge response:
+
+    ```json
+    {"mfa_required": true}
+    ```
+
+    The client must then complete the MFA challenge by submitting the user's current TOTP code:
+
+    ```bash
+    curl -X POST http://localhost:3000/auth/mfa/challenge \
+      -H "X-Tenant-Slug: master" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "email": "user@example.com",
+        "totp_code": "123456"
+      }'
+    ```
+
+    A successful challenge returns the same access/refresh token pair as a normal login.
+
+    <Note>
+    TOTP codes are 6 digits with a 30-second window. ovlt allows ±1 step tolerance to account for clock skew.
+    </Note>
+  </Step>
+
+  <Step title="Disable MFA (self-service)">
+    A user can disable their own MFA by providing a valid TOTP code:
+
+    ```bash
+    curl -X POST http://localhost:3000/auth/mfa/disable \
+      -H "Authorization: Bearer <access_token>" \
+      -H "X-Tenant-Slug: master" \
+      -H "Content-Type: application/json" \
+      -d '{"totp_code": "123456"}'
+    ```
+
+    After this call, the user can log in with password only.
+  </Step>
+</Steps>
+
+## Admin: disable MFA for a user
+
+If a user loses their authenticator device and can no longer generate valid TOTP codes, an admin can remove MFA from their account using the admin key:
+
+```bash
+curl -X DELETE http://localhost:3000/users/<user_id>/mfa \
+  -H "X-OVLT-Admin-Key: your-admin-key" \
+  -H "X-Tenant-Slug: master"
+```
+
+This immediately disables MFA for the user, allowing them to log in with their password. They can re-enroll MFA afterwards by repeating the setup flow.
+
+Via the Admin TUI: open the **Users** tab, select the affected user, and use the admin disable option on the MFA row.

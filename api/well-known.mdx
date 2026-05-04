@@ -1,0 +1,167 @@
+---
+title: "OIDC discovery and JWKS endpoints"
+description: "GET /.well-known/openid-configuration and GET /.well-known/jwks.json — standard OIDC discovery endpoints for verifying ovlt tokens in your application."
+---
+
+ovlt exposes two standard OIDC discovery endpoints that allow client libraries to automatically configure themselves. These endpoints require no authentication and are tenant-agnostic. The JWKS endpoint publishes the RS256 public key used to sign OIDC **id_tokens** — note that ovlt access tokens are HS256-signed and are not verifiable via JWKS; use `POST /oauth/introspect` for access token validation.
+
+---
+
+## GET /.well-known/openid-configuration
+
+Returns the OIDC Provider Metadata document (per [OpenID Connect Discovery 1.0](https://openid.net/specs/openid-connect-discovery-1_0.html)). OIDC-compliant client libraries use this endpoint to auto-configure themselves with the correct issuer, endpoint URLs, and supported capabilities.
+
+```bash
+curl http://localhost:3000/.well-known/openid-configuration
+```
+
+```json
+{
+  "issuer": "http://localhost:3000",
+  "authorization_endpoint": "http://localhost:3000/oauth/authorize",
+  "token_endpoint": "http://localhost:3000/oauth/token",
+  "jwks_uri": "http://localhost:3000/.well-known/jwks.json",
+  "response_types_supported": ["code"],
+  "subject_types_supported": ["public"],
+  "id_token_signing_alg_values_supported": ["RS256"],
+  "scopes_supported": ["openid", "email", "profile"],
+  "token_endpoint_auth_methods_supported": ["client_secret_post", "none"],
+  "grant_types_supported": ["authorization_code", "client_credentials", "refresh_token"],
+  "claims_supported": ["sub", "iss", "aud", "exp", "iat", "email", "name"]
+}
+```
+
+<ResponseField name="issuer" type="string" required>
+  The canonical issuer URL. Set via the `OVLT_ISSUER` environment variable. Tokens issued by ovlt carry this value in the `iss` claim — your verification logic must assert it matches.
+</ResponseField>
+
+<ResponseField name="authorization_endpoint" type="string" required>
+  URL of the OAuth 2.0 authorization endpoint (`GET /oauth/authorize`).
+</ResponseField>
+
+<ResponseField name="token_endpoint" type="string" required>
+  URL of the token endpoint (`POST /oauth/token`).
+</ResponseField>
+
+<ResponseField name="jwks_uri" type="string" required>
+  URL of the JWK Set endpoint. Clients fetch the RS256 public key from here to verify token signatures.
+</ResponseField>
+
+<ResponseField name="id_token_signing_alg_values_supported" type="string[]" required>
+  Signing algorithms supported for `id_token`. ovlt uses `RS256`.
+</ResponseField>
+
+### Using with OIDC client libraries
+
+Most OIDC libraries accept a single `issuer` URL and fetch the discovery document automatically. Set the issuer to your `OVLT_ISSUER` value:
+
+<CodeGroup>
+
+```js Node.js (openid-client)
+import { Issuer } from 'openid-client';
+
+const issuer = await Issuer.discover('http://localhost:3000');
+
+const client = new issuer.Client({
+  client_id: '<client_id>',
+  redirect_uris: ['https://app.example.com/callback'],
+  response_types: ['code'],
+});
+```
+
+```python Python (authlib)
+from authlib.integrations.requests_client import OAuth2Session
+
+session = OAuth2Session(
+    client_id='<client_id>',
+    redirect_uri='https://app.example.com/callback',
+)
+
+metadata = session.fetch_server_metadata(
+    'http://localhost:3000/.well-known/openid-configuration'
+)
+```
+
+</CodeGroup>
+
+---
+
+## GET /.well-known/jwks.json
+
+Returns the JWK Set containing the RS256 public key used to sign ovlt `id_token`s. Client applications fetch this endpoint to verify id_token signatures. For access token validation, use `POST /oauth/introspect` instead — access tokens are HS256-signed and are not verifiable via JWKS.
+
+```bash
+curl http://localhost:3000/.well-known/jwks.json
+```
+
+```json
+{
+  "keys": [
+    {
+      "kty": "RSA",
+      "use": "sig",
+      "alg": "RS256",
+      "kid": "<key-id>",
+      "n": "<base64url-modulus>",
+      "e": "AQAB"
+    }
+  ]
+}
+```
+
+<ResponseField name="keys" type="object[]" required>
+  Array of JWK objects. ovlt exposes a single RS256 signing key.
+  <Expandable title="key properties">
+    <ResponseField name="kty" type="string" required>
+      Key type. Always `"RSA"`.
+    </ResponseField>
+    <ResponseField name="use" type="string" required>
+      Key use. Always `"sig"` (signature verification).
+    </ResponseField>
+    <ResponseField name="alg" type="string" required>
+      Algorithm. Always `"RS256"`.
+    </ResponseField>
+    <ResponseField name="kid" type="string" required>
+      Key ID. Matched against the `kid` header in JWT tokens to select the correct verification key.
+    </ResponseField>
+    <ResponseField name="n" type="string" required>
+      Base64url-encoded RSA modulus.
+    </ResponseField>
+    <ResponseField name="e" type="string" required>
+      Base64url-encoded RSA public exponent.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Verifying id_tokens with JWKS
+
+Use a JWKS-aware JWT library to verify RS256-signed id_tokens. The `jose` library for Node.js supports this natively:
+
+```js
+import { createRemoteJWKSet, jwtVerify } from 'jose';
+
+const JWKS = createRemoteJWKSet(
+  new URL('http://localhost:3000/.well-known/jwks.json')
+);
+
+// Use for id_tokens from authorization_code flow only
+const { payload } = await jwtVerify(idToken, JWKS, {
+  issuer: 'http://localhost:3000',
+});
+
+console.log(payload.email); // "user@example.com"
+```
+
+`createRemoteJWKSet` caches the key set and automatically re-fetches it when a new `kid` is encountered, handling key rotation without redeployment.
+
+<Note>
+  This JWKS-based verification applies to **id_tokens** only. For access token validation, call `POST /oauth/introspect` with your admin key.
+</Note>
+
+<Warning>
+  If `RSA_PRIVATE_KEY` is not set in the environment, ovlt generates an ephemeral RSA key pair on startup. This key changes every time the process restarts, invalidating all previously issued tokens. Always set `RSA_PRIVATE_KEY` in production.
+</Warning>
+
+<Note>
+  For more on how ovlt structures access tokens, `id_token`s, and refresh tokens — including their claims and lifetimes — see [Token model](/concepts/tokens).
+</Note>

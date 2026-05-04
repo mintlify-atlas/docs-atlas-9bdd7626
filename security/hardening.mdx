@@ -1,0 +1,162 @@
+---
+title: "Production security hardening checklist"
+description: "Step-by-step hardening guide for ovlt in production: secrets management, TLS, CORS, RSA keys, database access controls, and container security."
+---
+
+Running ovlt in production requires deliberate configuration choices that are not the defaults. Several of these settings cause startup failures if misconfigured — by design, so a misconfigured production instance fails fast rather than serving insecurely. Work through each item below before exposing ovlt to external traffic.
+
+## Secrets and encryption keys
+
+### `OVLT_ADMIN_KEY`
+
+Set this to a strong random value (at minimum 32 random bytes, base64-encoded). Without it, every admin endpoint returns `404 Not Found` — not `401` — to prevent enumeration of whether an admin API exists.
+
+<Warning>
+If `OVLT_ADMIN_KEY` is unset, the admin API is entirely inaccessible. You will be unable to create tenants, users, or clients via the API. Set this before bootstrapping.
+</Warning>
+
+Generate a suitable value:
+
+```bash
+openssl rand -base64 32
+```
+
+### `JWT_SECRET`, `MASTER_ENCRYPTION_KEY`, `TENANT_WRAP_KEY`
+
+These three keys are auto-generated on first run if not provided, and ovlt prints them to stderr. **Save them immediately and pin them as environment variables.**
+
+<Warning>
+Losing `MASTER_ENCRYPTION_KEY` or `TENANT_WRAP_KEY` makes all encrypted fields (TOTP secrets, token seeds) permanently unrecoverable — there is no recovery path. These keys are never stored in the database.
+</Warning>
+
+`JWT_SECRET` and `MASTER_ENCRYPTION_KEY` must each be at least 32 characters. `TENANT_WRAP_KEY` must differ from `MASTER_ENCRYPTION_KEY` — they protect different envelope layers.
+
+### `RSA_PRIVATE_KEY`
+
+ovlt signs `id_token` JWTs with RS256. If `RSA_PRIVATE_KEY` is not set, an ephemeral RSA key is generated in memory at startup. When the process restarts, the key changes and the JWKS endpoint serves a new public key — any previously issued `id_token` will fail verification.
+
+<Tip>
+Always set `RSA_PRIVATE_KEY` in production. Generate a persistent PKCS8 key and base64-encode it:
+
+```bash
+openssl genrsa 2048 | openssl pkcs8 -topk8 -nocrypt -out key.pem
+base64 -i key.pem | tr -d '\n'
+# Paste the output as RSA_PRIVATE_KEY
+```
+</Tip>
+
+## Production mode
+
+### `ENVIRONMENT=production`
+
+Setting `ENVIRONMENT=production` enables:
+
+- JSON-formatted structured logs (instead of human-readable dev output)
+- Strict CORS enforcement (wildcard `*` causes startup failure)
+- Mandatory `sslmode=require` on `DATABASE_URL` (startup fails without it)
+
+<Warning>
+Without `ENVIRONMENT=production`, ovlt applies development defaults. These are not safe for public-facing deployments.
+</Warning>
+
+## Database connection
+
+### `DATABASE_URL` with `sslmode=require`
+
+In production mode, ovlt verifies that `DATABASE_URL` includes `sslmode=require` at startup. If it does not, the process exits immediately.
+
+```bash
+DATABASE_URL=postgres://ovlt_rls:password@db.example.com:5432/ovlt?sslmode=require
+```
+
+<Warning>
+Without `sslmode=require` in production mode, ovlt **refuses to start**. This prevents accidentally running a production instance with an unencrypted database connection.
+</Warning>
+
+## CORS
+
+### `CORS_ALLOWED_ORIGINS` — explicit list, no wildcard
+
+Set this to a comma-separated list of the exact origins that are permitted to make cross-origin requests.
+
+```bash
+CORS_ALLOWED_ORIGINS=https://app.example.com,https://admin.example.com
+```
+
+<Warning>
+Setting `CORS_ALLOWED_ORIGINS=*` with `ENVIRONMENT=production` causes **startup failure**. ovlt will not start with an open CORS policy in production mode.
+</Warning>
+
+## Issuer URL
+
+### `OVLT_ISSUER`
+
+Set this to the public HTTPS URL of your ovlt deployment. This value is embedded in the `iss` claim of every `id_token` and in the OIDC discovery document at `/.well-known/openid-configuration`.
+
+```bash
+OVLT_ISSUER=https://auth.example.com
+```
+
+<Tip>
+If `OVLT_ISSUER` does not match the URL a relying party uses to discover your OIDC configuration, `iss` claim validation will fail for all issued tokens. Set this before issuing any tokens.
+</Tip>
+
+## TLS termination
+
+ovlt itself speaks plain HTTP. TLS must be terminated at the reverse proxy layer (nginx, Caddy, Traefik, etc.) before traffic reaches ovlt. The `Strict-Transport-Security` header ovlt sets on every response instructs browsers to enforce HTTPS for the domain and all subdomains for one year.
+
+<Tip>
+Use Caddy for automatic certificate management — it handles ACME/Let's Encrypt renewal with no additional configuration.
+</Tip>
+
+## Container security
+
+### Non-root user
+
+The ovlt `Dockerfile` includes `USER 65534` (the `nobody` user). This ensures the process inside the container does not run as root, limiting the blast radius of a container escape.
+
+Verify the container is running as a non-root user:
+
+```bash
+docker inspect <container_id> --format '{{ .Config.User }}'
+# Expected: 65534
+```
+
+## Database access control
+
+### Restrict Postgres access to `ovlt_rls` role
+
+ovlt connects as the `ovlt_rls` role. This role is subject to Row-Level Security policies on all data tables. Grant only the minimum required privileges:
+
+```sql
+-- Grant ovlt_rls access to the application database only
+GRANT CONNECT ON DATABASE ovlt TO ovlt_rls;
+GRANT USAGE ON SCHEMA public TO ovlt_rls;
+GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO ovlt_rls;
+
+-- Revoke superuser and table owner privileges
+REVOKE ALL ON DATABASE ovlt FROM PUBLIC;
+```
+
+<Note>
+`FORCE ROW LEVEL SECURITY` on all data tables ensures that even if the `ovlt_rls` role is compromised, it cannot read data outside the tenant context set for the current request.
+</Note>
+
+Do not use a superuser or table-owner role as the application database user. The `ovlt_rls` role must not be able to bypass RLS policies.
+
+## Full production checklist
+
+Use this checklist before going live:
+
+```text
+[ ] OVLT_ADMIN_KEY set to strong random value
+[ ] JWT_SECRET, MASTER_ENCRYPTION_KEY, TENANT_WRAP_KEY saved and pinned
+[ ] RSA_PRIVATE_KEY set (avoid ephemeral key rotation on restart)
+[ ] ENVIRONMENT=production
+[ ] DATABASE_URL includes sslmode=require
+[ ] CORS_ALLOWED_ORIGINS set explicitly (no wildcard)
+[ ] OVLT_ISSUER set to HTTPS public URL
+[ ] TLS termination at reverse proxy (nginx, Caddy, etc.)
+[ ] Container runs as non-root (Dockerfile uses USER 65534)
+[ ] Postgres access restricted to ovlt_rls role only
+```
